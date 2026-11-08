@@ -2025,6 +2025,7 @@ function aplicarFiltrosCreditos() {
           <button class="btn btn-g" style="font-size:11px;padding:4px 8px" data-id="${c.id}" onclick="enviarReciboWhatsApp(this.dataset.id)">📱 WhatsApp</button>
           <button class="btn btn-o" style="font-size:11px;padding:4px 8px" data-id="${c.id}" onclick="abrirEditarCredito(this.dataset.id)">✎ Editar</button>
           ${(c.estado==='vigente'||c.estado==='standby')?`<button class="btn btn-o" style="font-size:11px;padding:4px 8px;color:var(--amber);border-color:var(--amber)" data-id="${c.id}" onclick="abrirAmpliarCredito(this.dataset.id)">📈 Ampliar</button>`:''}
+          ${c.estado==='vigente'?`<button class="btn btn-o" style="font-size:11px;padding:4px 8px" data-id="${c.id}" onclick="abrirCapitalizar(this.dataset.id)">🔁 Interés a capital</button>`:''}
           <button class="btn btn-r" style="font-size:11px;padding:4px 8px" data-id="${c.id}" data-nombre="${encodeURIComponent(c.clienteNombre)}" data-capital="${c.capital}" data-tasa="${c.tasa}" onclick="abrirCierreCredito(this.dataset.id,decodeURIComponent(this.dataset.nombre),+this.dataset.capital,+this.dataset.tasa)">Cerrar</button>
         </div>`:'<span style="font-size:11px;color:var(--muted)">Cerrado</span>'}
       </td>
@@ -5182,6 +5183,120 @@ async function confirmarAmpliacion() {
   if (btn) btn.disabled = false;
 }
 
+
+// ══════════════════════════════════════════════════════════════════════════
+// INTERÉS A CAPITAL — el cliente no paga el interés del ciclo y pide sumarlo al
+// capital. TÚ decides si hay recargo (ninguno, monto fijo, % o días de mora) y
+// si ese recargo va al capital o se cobra aparte. El ciclo se da por cerrado y
+// renueva un mes; el nuevo interés se calcula sobre el capital nuevo.
+// Queda en Movimientos (tipo "capitalizacion") y el cliente recibe un correo.
+// ══════════════════════════════════════════════════════════════════════════
+let _czCid = null;
+function abrirCapitalizar(cid) {
+  const cr = buscarCreditoReal(cid);
+  if (!cr) { alert('Crédito no encontrado.'); return; }
+  _czCid = cid;
+  const pend = interesPendienteCiclo(cr);
+  document.getElementById('cz-titulo').textContent = cr.clienteNombre || '';
+  document.getElementById('cz-interes').value = pend.toFixed(2);
+  document.getElementById('cz-recargo-tipo').value = 'ninguno';
+  document.getElementById('cz-recargo-valor').value = '';
+  document.getElementById('cz-recargo-destino').value = 'capital';
+  document.getElementById('cz-nota').value = '';
+  document.getElementById('cz-correo').checked = !!(cr.correo && cr.correo.includes('@'));
+  document.getElementById('cz-estado').innerHTML = `Capital: <strong>${fmt(cr.capital)}</strong> al ${tasaLabel(cr)} · Vence el ${cr.dia} de ${meses[cr.mes]} · Interés pendiente del ciclo: <strong>${fmt(pend)}</strong>` +
+    (pend <= 0.5 ? '<br><span style="color:var(--amber)">Este ciclo ya está pagado: no hay interés que capitalizar.</span>' : '');
+  calcularCapitalizar();
+  openModal('modal-capitalizar');
+}
+function _calcCz() {
+  const cr = buscarCreditoReal(_czCid); if (!cr) return null;
+  const pend = interesPendienteCiclo(cr);
+  const interes = r2(Math.min(pend, Math.max(0, parseFloat(document.getElementById('cz-interes').value) || 0)));
+  const tipo = document.getElementById('cz-recargo-tipo').value;
+  const val = Math.max(0, parseFloat(document.getElementById('cz-recargo-valor').value) || 0);
+  const destino = document.getElementById('cz-recargo-destino').value;
+  const tarifa = moraDiariaSegunCapital(cr.capital);
+  let recargo = 0, recTxt = '';
+  if (tipo === 'monto') { recargo = r2(val); recTxt = 'monto fijo'; }
+  else if (tipo === 'pct') { recargo = r2(interes * val / 100); recTxt = val + '% del interés'; }
+  else if (tipo === 'dias') { recargo = r2(tarifa * val); recTxt = val + ' día(s) × ' + fmt(tarifa); }
+  const capNuevo = r2(cr.capital + interes + (destino === 'capital' ? recargo : 0));
+  const prox = Math.ceil(capNuevo * tasaEf(cr) / 100);
+  const restaInteres = r2(pend - interes); // si capitaliza solo una parte
+  return { cr, pend, interes, tipo, val, destino, recargo, recTxt, tarifa, capNuevo, prox, restaInteres };
+}
+function calcularCapitalizar() {
+  const a = _calcCz(); if (!a) return;
+  const row = document.getElementById('cz-recargo-row');
+  row.style.display = a.tipo === 'ninguno' ? 'none' : 'flex';
+  document.getElementById('cz-recargo-label').textContent = a.tipo === 'monto' ? 'Recargo (USD)' : a.tipo === 'pct' ? 'Porcentaje (%)' : `Días de mora (tarifa ${fmt(a.tarifa)}/día)`;
+  const f = (l, v, c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="color:var(--muted)">${l}</span><span style="${c||''}">${v}</span></div>`;
+  if (!(a.interes > 0)) { document.getElementById('cz-resumen').innerHTML = ''; return; }
+  const sig = new Date(fechaVencimientoCercana(a.cr.dia||1, a.cr.mes||1)); sig.setMonth(sig.getMonth()+1);
+  document.getElementById('cz-resumen').innerHTML = `<div style="background:var(--bg);border-radius:8px;padding:12px;margin-top:6px">
+    ${f('Capital actual', fmt(a.cr.capital))}
+    ${f('+ Interés capitalizado', fmt(a.interes), 'color:var(--amber)')}
+    ${a.recargo > 0 ? f('+ Recargo (' + a.recTxt + ')', fmt(a.recargo) + (a.destino === 'aparte' ? ' · se cobra aparte' : ''), 'color:var(--red)') : ''}
+    ${f('Capital nuevo', fmt(a.capNuevo), 'font-weight:600;color:var(--green)')}
+    ${a.restaInteres > 0.5 ? f('Interés que aún debe pagar este ciclo', fmt(a.restaInteres), 'color:var(--red)') : f('Próximo vencimiento', a.cr.dia + ' de ' + meses[sig.getMonth()+1])}
+    ${f('Próximo interés', fmt(a.prox) + ' (' + tasaEf(a.cr) + '% de ' + fmt(a.capNuevo) + ')', 'color:var(--amber)')}
+    ${f('Aumento del interés mensual', '+ ' + fmt(a.prox - Math.ceil(a.cr.capital * tasaEf(a.cr) / 100)))}
+  </div>`;
+}
+async function confirmarCapitalizar() {
+  const a = _calcCz(); if (!a) return;
+  if (!(a.interes > 0)) { alert('No hay interés pendiente para pasar a capital.'); return; }
+  if (a.tipo !== 'ninguno' && !(a.recargo > 0)) { alert('Escribe el valor del recargo o elige "Sin recargo".'); return; }
+  const cr = a.cr;
+  if (!confirm(`Pasar interés a capital — ${cr.clienteNombre}\n\nCapital: ${fmt(cr.capital)} → ${fmt(a.capNuevo)}\nInterés capitalizado: ${fmt(a.interes)}` +
+    (a.recargo > 0 ? `\nRecargo: ${fmt(a.recargo)} (${a.destino === 'capital' ? 'al capital' : 'cobrado aparte'})` : '\nSin recargo') +
+    `\nPróximo interés: ${fmt(a.prox)}\n\n¿Confirmar?`)) return;
+  const btn = document.getElementById('cz-btn'); if (btn) btn.disabled = true;
+  const capAntes = r2(cr.capital);
+  cr.capital = a.capNuevo;
+  if (a.recargo > 0 && a.destino === 'aparte') {
+    cr.gastosAdmin = r2(gastosPend(cr) + a.recargo); cr.gastosCobrados = 0; cr.gastosModo = 'cobro';
+  }
+  if (a.restaInteres <= 0.5) {
+    // Todo el interés del ciclo se capitalizó → el ciclo se cierra y renueva.
+    renovarCreditoSinPersistir(cr);
+  } else {
+    // Capitalización parcial: el ciclo sigue abierto con lo que falta.
+    cr.interesCicloActual = r2((cr.interesCicloActual || a.pend) );
+    cr.interesCubiertoCiclo = r2((cr.interesCubiertoCiclo || 0) + a.interes);
+  }
+  const hoyTxt = new Date().toLocaleDateString('es-VE');
+  const notaCz = `Interés a capital ${fmt(a.interes)}` + (a.recargo > 0 ? ` + recargo ${fmt(a.recargo)}${a.destino==='aparte'?' (aparte)':''}` : '') + ` (${hoyTxt})`;
+  cr.nota = cr.nota ? cr.nota + ' · ' + notaCz : notaCz;
+  localStorage.setItem('gid-cartera', JSON.stringify(CARTERA));
+  const interesProx = interesPendienteCiclo(cr);
+  const venceTxt = cr.dia + ' de ' + meses[cr.mes];
+  const motivo = (document.getElementById('cz-nota').value || '').trim() || 'Cliente pidió pasar el interés a capital';
+  await coEjecutar({
+    titulo: 'Pasando interés a capital — ' + cr.clienteNombre,
+    pasos: ['Guardando el ciclo de interés…', 'Sincronizando el crédito con Sheets…', 'Registrando en Movimientos y avisando al cliente…'],
+    fns: [
+      () => persistirCicloInteresConfirmado(cr),
+      () => sincronizarCarteraConfirmado(cr.id, { capital: cr.capital, mes: cr.mes, estado: cr.estado }),
+      () => registrarMovimientoConfirmado({ creditoId: cr.id, cliente: cr.clienteNombre, cedula: cr.clienteCedula || '',
+        tipoMov: 'capitalizacion', capitalAntes: capAntes, monto: r2(cr.capital - capAntes), capitalDespues: cr.capital,
+        interesCapitalizado: a.interes, recargo: a.recargo, recargoDestino: a.destino,
+        gastosAdmin: 0, montoEntregado: 0, tasa: tasaEf(cr), interes: interesProx, vence: venceTxt,
+        motivo: motivo + ' · interés ' + fmt(a.interes) + (a.recargo > 0 ? ' · recargo ' + fmt(a.recargo) + ' (' + a.recTxt + ', ' + (a.destino === 'capital' ? 'al capital' : 'aparte') + ')' : ' · sin recargo'),
+        correo: cr.correo || '', enviarCorreo: document.getElementById('cz-correo').checked })
+    ],
+    msgExito: `Interés pasado a capital: nuevo capital ${fmt(cr.capital)} confirmado en Sheets.`,
+    msgError: 'No se pudo confirmar en Sheets. No lo repitas — usa Reintentar.',
+    onExito: () => {
+      closeModal('modal-capitalizar');
+      renderCreditos();
+      alert(`✓ Listo.\nCapital nuevo: ${fmt(cr.capital)}\nPróximo pago: ${fmt(interesProx)} el ${venceTxt}` + (gastosPend(cr) > 0 ? `\nRecargo pendiente (se cobra antes del interés): ${fmt(gastosPend(cr))}` : ''));
+    }
+  });
+  if (btn) btn.disabled = false;
+}
+
 // ── EDITAR CREDITO ────────────────────────────────────────────────
 let _editCid = null;
 
@@ -6191,6 +6306,58 @@ async function guardarCliente() {
     <div class="factions">
       <button class="btn btn-o" onclick="closeModal('modal-revisar-sol')">Cancelar</button>
       <button class="btn btn-g" onclick="confirmarAprobacion()">✓ Aprobar y crear crédito</button>
+    </div>
+  </div>
+</div>
+<!-- MODAL CAPITALIZAR INTERES -->
+<div class="modal-overlay" id="modal-capitalizar">
+  <div class="modal">
+    <div class="modal-title">
+      <span>Pasar interés a capital — <span id="cz-titulo" style="color:var(--green)"></span></span>
+      <button class="modal-close" onclick="closeModal('modal-capitalizar')">✕</button>
+    </div>
+    <div id="cz-estado" style="background:var(--bg);border-radius:8px;padding:10px;font-size:12px;color:var(--text2);margin-bottom:10px"></div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">Interés a sumar al capital (USD)</label>
+        <input id="cz-interes" class="finput" type="number" step="0.01" min="0" oninput="calcularCapitalizar()">
+        <div style="font-size:10px;color:var(--muted);margin-top:4px">Por defecto todo el interés pendiente del ciclo.</div>
+      </div>
+      <div class="fgroup">
+        <label class="flabel">¿Cobrar recargo por capitalizar?</label>
+        <select id="cz-recargo-tipo" class="finput" onchange="calcularCapitalizar()">
+          <option value="ninguno">Sin recargo</option>
+          <option value="monto">Monto fijo (USD)</option>
+          <option value="pct">% del interés capitalizado</option>
+          <option value="dias">Días de mora (tarifa diaria)</option>
+        </select>
+      </div>
+    </div>
+    <div class="frow" id="cz-recargo-row" style="display:none">
+      <div class="fgroup">
+        <label class="flabel" id="cz-recargo-label">Valor</label>
+        <input id="cz-recargo-valor" class="finput" type="number" step="0.01" min="0" oninput="calcularCapitalizar()">
+      </div>
+      <div class="fgroup">
+        <label class="flabel">El recargo…</label>
+        <select id="cz-recargo-destino" class="finput" onchange="calcularCapitalizar()">
+          <option value="capital">Se suma también al capital</option>
+          <option value="aparte">Se cobra aparte (queda como gasto pendiente)</option>
+        </select>
+      </div>
+    </div>
+    <div class="fgroup">
+      <label class="flabel">Motivo / nota</label>
+      <input id="cz-nota" class="finput" type="text" placeholder="ej. Cliente pidió pasar el interés de noviembre a capital">
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin:8px 0">
+      <input type="checkbox" id="cz-correo" checked>
+      <label for="cz-correo" style="font-size:12px;color:var(--text2)">Enviar correo al cliente con sus nuevas condiciones</label>
+    </div>
+    <div id="cz-resumen"></div>
+    <div class="factions">
+      <button class="btn btn-o" onclick="closeModal('modal-capitalizar')">Cancelar</button>
+      <button class="btn btn-g" id="cz-btn" onclick="confirmarCapitalizar()">🔁 Pasar a capital</button>
     </div>
   </div>
 </div>
