@@ -600,6 +600,10 @@ footer p:last-child{font-size:.68rem;color:var(--muted2)}
           <label>Dirección de domicilio</label>
           <textarea name="direccion" rows="2" placeholder="Dirección exacta donde vive (estado, ciudad, sector, calle, casa/edificio)" required></textarea>
         </div>
+        <div class="field">
+          <label>¿Te refirió algún cliente de GID? <span style="color:var(--muted2);font-weight:400">(opcional)</span></label>
+          <input type="text" name="referido_por" placeholder="Nombre o cédula de quien te recomendó">
+        </div>
 
         <p class="form-section-title">Detalle del crédito</p>
         <div class="form-row">
@@ -994,7 +998,7 @@ footer p:last-child{font-size:.68rem;color:var(--muted2)}
         btn.disabled = true; btn.textContent = 'Enviando...';
         status.textContent = 'Procesando su solicitud...'; status.style.color = '#8b9089';
         var f = ev.target;
-        var datos = { tipo: 'Solicitud', nombre:f.nombre.value, cedula:f.cedula.value, rif:f.rif.value, telefono:f.telefono.value, correo:f.correo.value, monto_solicitado:f.monto_solicitado.value, metodo_desembolso:f.metodo_desembolso.value, garantia:f.garantia.value, direccion:f.direccion.value, direccion_garantia:(f.direccion_garantia?f.direccion_garantia.value:''), mensaje:f.mensaje.value };
+        var datos = { tipo: 'Solicitud', nombre:f.nombre.value, cedula:f.cedula.value, rif:f.rif.value, telefono:f.telefono.value, correo:f.correo.value, monto_solicitado:f.monto_solicitado.value, metodo_desembolso:f.metodo_desembolso.value, garantia:f.garantia.value, direccion:f.direccion.value, direccion_garantia:(f.direccion_garantia?f.direccion_garantia.value:''), referido_por:(f.referido_por?f.referido_por.value.trim():''), mensaje:f.mensaje.value };
         var fc = document.getElementById('file-cedula').files[0];
         var fr = document.getElementById('file-rif').files[0];
         if (fc) { datos.cedula_base64 = await archivoABase64(fc); datos.cedula_nombre = fc.name; datos.cedula_tipo = fc.type; }
