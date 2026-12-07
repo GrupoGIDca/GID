@@ -545,6 +545,21 @@ select.finput option, .linput option, select option{
         <div style="font-size:10px;color:var(--muted);margin-top:4px">% del interés mensual generado</div>
       </div>
     </div>
+    <hr style="border-color:var(--border);margin:16px 0">
+    <div style="font-size:11px;letter-spacing:1px;color:var(--green);text-transform:uppercase;margin-bottom:12px">
+      🎁 Programa de referidos (opcional)
+    </div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">Referido por (cliente)</label>
+        <input id="f-referido" class="finput" type="text" placeholder="Nombre o cédula del referidor" oninput="autoPorcentajeReferido('f')">
+      </div>
+      <div class="fgroup">
+        <label class="flabel">Comisión referido (%)</label>
+        <input id="f-com-referido" class="finput" type="number" step="0.5" min="0" placeholder="5% (>$1,000) o 3%">
+        <div style="font-size:10px;color:var(--muted);margin-top:4px">Auto: 5% si capital > $1,000 · 3% si ≤ $1,000</div>
+      </div>
+    </div>
     <div class="factions">
       <button class="btn btn-o" onclick="closeModal('modal-credito')">Cancelar</button>
       <button class="btn btn-g" onclick="guardarCredito()">Guardar crédito</button>
@@ -557,7 +572,41 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.3 · 2026-12-07 · Orden cronológico de créditos con cambio de año';
+const APP_VERSION = 'v8.4 · 2026-12-07 · Sistema de referidos (5% >$1,000 / 3% <=$1,000)';
+// ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
+// Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
+function comisionReferidoPorCapital(capital) {
+  return (parseFloat(capital) || 0) > 1000 ? 5 : 3;
+}
+function autoPorcentajeReferido(px) {
+  const ref = (document.getElementById(px + '-referido')?.value || '').trim();
+  const cap = parseFloat(document.getElementById(px + '-capital')?.value) || 0;
+  const elPct = document.getElementById(px + '-com-referido');
+  if (!elPct) return;
+  if (!ref) { elPct.value = ''; return; }
+  elPct.value = comisionReferidoPorCapital(cap);
+}
+async function registrarComisionReferidoConfirmado(datos) {
+  const resp = await fetchBackendConReintentos(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify(Object.assign({ tipo: 'registrar_referido' }, datos))
+  }, 2);
+  let data;
+  try { data = await resp.json(); } catch (e) { throw new Error('Respuesta no-JSON al registrar comisión de referido.'); }
+  if (!data || data.resultado !== 'ok') throw new Error('No se confirmó el registro en la hoja Referidos: ' + JSON.stringify(data));
+  return data;
+}
+async function actualizarEstadoReferidoConfirmado(fila, estado) {
+  const resp = await fetchBackendConReintentos(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify({ tipo: 'actualizar_referido', fila, estado })
+  }, 2);
+  let data;
+  try { data = await resp.json(); } catch (e) { throw new Error('Respuesta no-JSON al actualizar referido.'); }
+  if (!data || data.resultado !== 'ok') throw new Error('No se confirmó el cambio de estado del referido: ' + JSON.stringify(data));
+  return data;
+}
+
 
 // Colaboradores (socios). La clave coincide con el usuario de login (app.py) y con
 // lo que se guarda en la col Colaborador de Creditos. Para agregar otro: una línea
@@ -855,6 +904,8 @@ function construirCreditosParaSync() {
         gastosAdmin: Number(cr.gastosAdmin) > 0 ? r2(Number(cr.gastosAdmin)) : 0,
         gastosModo: ['aparte','descontado'].includes(cr.gastosModo) ? cr.gastosModo : 'cobro',
         gastosCobrados: r2(Number(cr.gastosCobrados) || 0),
+        referidoPor: String(cr.referidoPor || '').trim(),
+        comisionReferido: Number(cr.comisionReferido) || 0,
         comision: cr.comision || 0, fechaDesembolso: cr.fechaDesembolso || '',
         fechaCierre: cr.fechaCierre || '', motivoCierre: cr.motivoCierre || '',
         valorCierre: cr.valorCierre || '', notaCierre: cr.notaCierre || '',
@@ -1127,6 +1178,8 @@ async function cargarDesdeSheets() {
         gastosAdmin: parseFloat(r[28]) > 0 ? parseFloat(r[28]) : 0,
         gastosModo: (function(){ var m=String(r[29]||'').toLowerCase(); return m==='aparte'||m==='descontado'?m:'cobro'; })(),
         gastosCobrados: parseFloat(r[30]) > 0 ? parseFloat(r[30]) : 0,
+        referidoPor: String(r[31] || '').trim(),
+        comisionReferido: parseFloat(r[32]) > 0 ? parseFloat(r[32]) : 0,
         fechaDesembolso: r[11]||'', fechaCierre: r[12]||'', motivoCierre: r[13]||'',
         valorCierre: parseFloat(r[14])||0, notaCierre: r[15]||'',
         capitalInicial: parseFloat(r[16])||0, fechaCreacion: r[17]||'',
@@ -1377,7 +1430,7 @@ async function recargarDesdeSheets() {
 // ── NAV ───────────────────────────────────────────────────────────
 const NAV_ADMIN = [
   {sec:'Principal', items:[{id:'dashboard',ico:'◈',label:'Dashboard'}]},
-  {sec:'Cartera',   items:[{id:'creditos',ico:'◎',label:'Créditos'},{id:'contratos-firma',ico:'✍',label:'Contratos por firmar'},{id:'asignaciones',ico:'◉',label:'Asignaciones'}]},
+  {sec:'Cartera',   items:[{id:'creditos',ico:'◎',label:'Créditos'},{id:'contratos-firma',ico:'✍',label:'Contratos por firmar'},{id:'asignaciones',ico:'◉',label:'Asignaciones'},{id:'referidos',ico:'🎁',label:'Referidos'}]},
   {sec:'Pagos',     items:[{id:'pagos-pendientes',ico:'⏳',label:'Aprobar pagos'},{id:'pagos',ico:'▤',label:'Historial pagos'},{id:'reportar-pago',ico:'✓',label:'Reportar pago'}]},
   {sec:'Clientes',  items:[{id:'por-cliente',ico:'🧑',label:'Cartera por cliente'},{id:'clientes-db',ico:'👥',label:'Base de clientes'}]},
   {sec:'Datos',     items:[{id:'solicitudes',ico:'◷',label:'Solicitudes'},{id:'registros-asignar',ico:'🔗',label:'Registros por asignar'},{id:'historial',ico:'📋',label:'Historial'},{id:'mercado',ico:'📈',label:'Mercado'}]},
@@ -1403,7 +1456,7 @@ function buildNav() {
 // ── PÁGINAS ───────────────────────────────────────────────────────
 function showPage(id) {
   document.getElementById('page-title').textContent = {
-    dashboard:'Dashboard', creditos:'Créditos', asignaciones:'Asignaciones',
+    dashboard:'Dashboard', creditos:'Créditos', asignaciones:'Asignaciones', referidos:'Referidos',
     solicitudes:'Solicitudes', 'registros-asignar':'Registros por asignar', promos:'Promociones', pagos:'Historial de pagos', 'pagos-pendientes':'Aprobar pagos', historial:'Historial por cliente', 'clientes-db':'Base de clientes', 'contratos-firma':'Contratos por firmar', 'por-cliente':'Cartera por cliente',
     'mis-creditos':'Mis créditos', 'mis-comisiones':'Mis comisiones', 'reportar-pago':'Reportar pago', 'mi-dashboard':'Mi dashboard', 'mi-historial':'Mi historial'
   }[id] || id;
@@ -1416,6 +1469,7 @@ function showPage(id) {
     'contratos-firma': renderContratosFirma,
     'por-cliente': renderPorCliente,
     'asignaciones': renderAsignaciones,
+    'referidos': renderReferidos,
     'solicitudes': renderSolicitudes,
     'registros-asignar': renderRegistrosAsignar,
     'promos': renderPromos,
@@ -2288,6 +2342,105 @@ async function generarPDF(cid) {
   }
 }
 
+
+// ── PROGRAMA DE REFERIDOS (ADMIN) ─────────────────────────────────
+let REFERIDOS_RAW = [];
+async function renderReferidos() {
+  const fEst = window._refFiltro || 'PENDIENTE';
+  setContent(`
+    <div class="sh">
+      <div class="stitle">🎁 Programa de referidos</div>
+      <button class="btn btn-o" onclick="renderReferidos()">↻ Actualizar</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px">
+      Regla activa: <strong>5%</strong> en créditos mayores a $1,000 · <strong>3%</strong> en créditos de $1,000 o menos, sobre el interés cobrado mientras dure el crédito del referido.
+    </div>
+    <div id="ref-contenido"><div class="loading">Cargando comisiones de referidos…</div></div>
+  `);
+  try {
+    const resp = await fetch(SCRIPT_URL + '?token=' + GID_TOKEN + '&sheet=Referidos');
+    const data = await resp.json();
+    REFERIDOS_RAW = data.rows || [];
+    dibujarTablaReferidos(fEst);
+  } catch (e) {
+    const el = document.getElementById('ref-contenido');
+    if (el) el.innerHTML = `<div class="loading">Error cargando Referidos: ${e.message}</div>`;
+  }
+}
+
+function dibujarTablaReferidos(filtro) {
+  window._refFiltro = filtro;
+  const cont = document.getElementById('ref-contenido');
+  if (!cont) return;
+  const credsConRef = allCredits().filter(c => c.estado === 'vigente' && c.referidoPor);
+  let totPend = 0, totEntregado = 0;
+  REFERIDOS_RAW.forEach(r => {
+    const est = String(r[7] || 'PENDIENTE').toUpperCase();
+    const com = parseFloat(r[6]) || 0;
+    if (est === 'PENDIENTE') totPend += com;
+    else totEntregado += com;
+  });
+
+  const filas = REFERIDOS_RAW
+    .map((r, i) => ({ r, filaSheet: i + 2 }))
+    .filter(({ r }) => filtro === 'TODOS' || String(r[7] || 'PENDIENTE').toUpperCase() === filtro)
+    .reverse();
+
+  const badgeEst = est => {
+    const e = String(est || 'PENDIENTE').toUpperCase();
+    if (e === 'PAGADO') return '<span class="badge bg">Pagado</span>';
+    if (e === 'DESCONTADO') return '<span class="badge bb">Descontado</span>';
+    return '<span class="badge ba">Pendiente</span>';
+  };
+
+  cont.innerHTML = `
+    <div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:16px">
+      <div class="kcard amber"><div class="klbl">Pendiente por entregar</div><div class="kval">${fmt(totPend)}</div><div class="ksub">Comisiones acumuladas</div></div>
+      <div class="kcard"><div class="klbl">Total entregado</div><div class="kval" style="color:var(--green)">${fmt(totEntregado)}</div><div class="ksub">Pagado o descontado</div></div>
+      <div class="kcard blue"><div class="klbl">Créditos referidos activos</div><div class="kval">${credsConRef.length}</div><div class="ksub">Generando comisión al pagar</div></div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      ${['PENDIENTE','PAGADO','DESCONTADO','TODOS'].map(k => `<button class="btn ${filtro===k?'btn-g':'btn-o'}" style="font-size:11px;padding:5px 12px" onclick="dibujarTablaReferidos('${k}')">${k==='TODOS'?'Todos':k.charAt(0)+k.slice(1).toLowerCase()}</button>`).join('')}
+    </div>
+    ${filas.length === 0
+      ? `<div style="text-align:center;padding:36px;color:var(--muted)">No hay comisiones de referidos en este filtro.</div>`
+      : `<div class="tw"><table>
+          <thead><tr><th>Fecha</th><th>Referidor</th><th>Cliente referido</th><th>Interés cobrado</th><th>%</th><th>Comisión</th><th>Estado</th><th>Acciones</th></tr></thead>
+          <tbody>${filas.map(({ r, filaSheet }) => {
+            const est = String(r[7] || 'PENDIENTE').toUpperCase();
+            return `<tr>
+              <td style="white-space:nowrap">${String(r[0]||'').split(' ')[0]}</td>
+              <td><strong style="color:var(--text)">${r[1]||'—'}</strong></td>
+              <td>${r[2]||'—'}</td>
+              <td>${fmt(parseFloat(r[4])||0)}</td>
+              <td>${r[5]||0}%</td>
+              <td style="color:var(--green);font-weight:600">${fmt(parseFloat(r[6])||0)}</td>
+              <td>${badgeEst(est)}${r[8]?`<div style="font-size:10px;color:var(--muted)">${String(r[8]).split(' ')[0]}</div>`:''}</td>
+              <td>${est === 'PENDIENTE'
+                ? `<div style="display:flex;gap:5px;flex-wrap:wrap">
+                    <button class="btn btn-g" style="font-size:10px;padding:4px 8px" onclick="marcarReferido(${filaSheet},'PAGADO')">✓ Pagado</button>
+                    <button class="btn btn-o" style="font-size:10px;padding:4px 8px;color:var(--blue);border-color:var(--blue)" onclick="marcarReferido(${filaSheet},'DESCONTADO')">✓ Descontado</button>
+                  </div>`
+                : '<span style="font-size:11px;color:var(--muted)">Entregado</span>'}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>`}
+  `;
+}
+
+async function marcarReferido(filaSheet, nuevoEstado) {
+  const txt = nuevoEstado === 'DESCONTADO' ? 'descontada de su interés' : 'pagada al cliente';
+  if (!confirm(`¿Marcar esta comisión como ${nuevoEstado} (${txt})?`)) return;
+  await coEjecutar({
+    titulo: 'Actualizando comisión de referido',
+    pasos: ['Guardando estado en la hoja Referidos…'],
+    fns: [() => actualizarEstadoReferidoConfirmado(filaSheet, nuevoEstado)],
+    msgExito: 'Comisión marcada como ' + nuevoEstado + '.',
+    msgError: 'No se pudo actualizar la comisión.',
+    onExito: () => renderReferidos()
+  });
+}
+
 // ── ASIGNACIONES VICTOR (ADMIN) ───────────────────────────────────
 function renderAsignaciones() {
   const fCol = window._asigFiltro || 'todos';
@@ -2424,7 +2577,7 @@ function openModal(id) {
         clientesUnicosLista().map(c => `<option value="${c.key}">${c.nombre}${c.cedula?' ('+c.cedula+')':''}</option>`).join('');
     }
     // Reset campos
-    ['f-nombre','f-cedula','f-capital','f-tasa','f-dia','f-notas','f-standby','f-correo'].forEach(id => {
+    ['f-nombre','f-cedula','f-capital','f-tasa','f-dia','f-notas','f-standby','f-correo','f-referido','f-com-referido'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
@@ -2534,6 +2687,8 @@ async function guardarCredito() {
   const colaborador = document.getElementById('f-asignar').value || '';
   const asignado = !!colaborador;
   const comision = asignado ? (parseFloat(document.getElementById('f-comision').value)||0) : 0;
+  const referidoPor = (document.getElementById('f-referido')?.value || '').trim();
+  const comisionReferido = referidoPor ? (parseFloat(document.getElementById('f-com-referido')?.value) || comisionReferidoPorCapital(capital)) : 0;
 
   if (!nombre || !capital) { alert('Nombre y capital son obligatorios.'); return; }
 
@@ -2575,7 +2730,7 @@ async function guardarCredito() {
     capitalInicial: capital,
     fechaDesembolso: fecha,
     fechaCreacion: new Date().toLocaleDateString('es-VE'),
-    asignado, colaborador, comision, tasaPromo, ciclosPromo, gastosAdmin, gastosModo,
+    asignado, colaborador, comision, tasaPromo, ciclosPromo, gastosAdmin, gastosModo, referidoPor, comisionReferido,
     correo: correoVal,
     formaEntrega: forma
   };
@@ -3358,6 +3513,11 @@ function abrirRevisarSolicitud(idx) {
   document.getElementById('rs-asignar').value = '';
   document.getElementById('rs-com-wrap').style.display = 'none';
   document.getElementById('rs-comision').value = '';
+  const refSol = String(r[20] || '').trim();
+  const elRsRef = document.getElementById('rs-referido');
+  const elRsComRef = document.getElementById('rs-com-referido');
+  if (elRsRef) elRsRef.value = refSol;
+  if (elRsComRef) elRsComRef.value = refSol ? comisionReferidoPorCapital(parseFloat(montoRaw) || 0) : '';
   openModal('modal-revisar-sol');
 }
 
@@ -3382,6 +3542,8 @@ async function confirmarAprobacion() {
   const asignado = !!colaborador;
   const comision = asignado ? (parseFloat(document.getElementById('rs-comision').value)||0) : 0;
   const { gastosAdmin, gastosModo } = leerGastosForm('rs');
+  const referidoPor = (document.getElementById('rs-referido')?.value || '').trim();
+  const comisionReferido = referidoPor ? (parseFloat(document.getElementById('rs-com-referido')?.value) || comisionReferidoPorCapital(capital)) : 0;
 
   if (!capital || !tasa || !dia) { alert('Capital, tasa y día de pago son obligatorios.'); return; }
 
@@ -3407,7 +3569,7 @@ async function confirmarAprobacion() {
   const nuevoCr = { id:crId, capital, tasa, dia, mes, ano, estado:estadoInicial, nota:notas,
     standbyPendiente:0, capitalInicial:capital, fechaDesembolso:fecha,
     fechaCreacion:new Date().toLocaleDateString('es-VE'), asignado, colaborador, comision,
-    correo: correoValido ? correo : '', formaEntrega: forma, gastosAdmin, gastosModo };
+    correo: correoValido ? correo : '', formaEntrega: forma, gastosAdmin, gastosModo, referidoPor, comisionReferido };
   const existente = CARTERA.find(c => c.nombre.toLowerCase() === nombre.toLowerCase());
   if (existente) { existente.creditos.push(nuevoCr); }
   else { CARTERA.push({id:cid, nombre, cedula, creditos:[nuevoCr]}); }
@@ -4204,23 +4366,35 @@ async function aprobarPago(idx, nombre, cedula, montoStr) {
   // interés ya estuviera prepagado o el pago fuera parcial → inflaba comisiones).
   const snapshotPago = { capitalAntes: res.capitalAntes, interes: res.interesAplicado, mora: res.moraAplicada, capitalDespues: capitalFinal };
   const comisionAsesor = (cr.asignado && cr.comision > 0) ? r2(res.interesAplicado * cr.comision / 100) : 0;
+  const comisionRef = (cr.referidoPor && cr.comisionReferido > 0 && res.interesAplicado > 0) ? r2(res.interesAplicado * cr.comisionReferido / 100) : 0;
   const mensajeExtra = res.mensaje + (res.excedente > 0 ? ` · ⚠ Excedente NO aplicado: ${fmt(res.excedente)}` : '') +
-    (comisionAsesor > 0 ? ` · 💸 Pásale a ${nombreColab(cr.colaborador||'victor')}: ${fmt(comisionAsesor)} (${cr.comision}% de ${fmt(res.interesAplicado)} de interés)` : '');
+    (comisionAsesor > 0 ? ` · 💸 Pásale a ${nombreColab(cr.colaborador||'victor')}: ${fmt(comisionAsesor)} (${cr.comision}% de ${fmt(res.interesAplicado)} de interés)` : '') +
+    (comisionRef > 0 ? ` · 🎁 Comisión referido para ${cr.referidoPor}: ${fmt(comisionRef)} (${cr.comisionReferido}%)` : '');
+
+  const pasosAp = [
+    'Marcando el pago como APROBADO en la hoja Pagos…',
+    'Guardando el ciclo de interés del crédito…',
+    'Sincronizando el crédito con Sheets…',
+    'Verificando en Sheets que quedó correcto…'
+  ];
+  const fnsAp = [
+    () => actualizarEstadoPagoEnSheetsConfirmado(idx, 'APROBADO', cr.id, snapshotPago),
+    () => persistirCicloInteresConfirmado(cr),
+    () => sincronizarCarteraConfirmado(cr.id, { capital: capitalFinal, mes: cr.mes, estado: cr.estado }),
+    async () => { /* la verificación ya se hizo dentro del paso anterior */ }
+  ];
+  if (comisionRef > 0) {
+    pasosAp.push('Registrando comisión de referido en la hoja Referidos…');
+    fnsAp.push(() => registrarComisionReferidoConfirmado({
+      referidor: cr.referidoPor, clienteReferido: cr.clienteNombre, creditoId: cr.id,
+      interesCobrado: res.interesAplicado, porcentaje: cr.comisionReferido, comision: comisionRef
+    }));
+  }
 
   await coEjecutar({
     titulo: 'Aprobando pago de ' + nombre,
-    pasos: [
-      'Marcando el pago como APROBADO en la hoja Pagos…',
-      'Guardando el ciclo de interés del crédito…',
-      'Sincronizando el crédito con Sheets…',
-      'Verificando en Sheets que quedó correcto…'
-    ],
-    fns: [
-      () => actualizarEstadoPagoEnSheetsConfirmado(idx, 'APROBADO', cr.id, snapshotPago),
-      () => persistirCicloInteresConfirmado(cr),
-      () => sincronizarCarteraConfirmado(cr.id, { capital: capitalFinal, mes: cr.mes, estado: cr.estado }),
-      async () => { /* la verificación ya se hizo dentro del paso anterior */ }
-    ],
+    pasos: pasosAp,
+    fns: fnsAp,
     msgExito: `Pago de ${nombre} confirmado. Capital verificado en Sheets: ${fmt(capitalFinal)}.`,
     msgError: 'No se pudo confirmar el pago en Sheets. NO se ha mostrado como aprobado todavía — no reintentes desde "Pago Manual", usa el botón Reintentar de aquí abajo.',
     onExito: () => {
@@ -4235,8 +4409,11 @@ async function aprobarPago(idx, nombre, cedula, montoStr) {
         card.appendChild(msg);
         setTimeout(() => card.remove(), 2500);
       }
-      if (comisionAsesor > 0) {
-        setTimeout(() => alert(`💸 Comisión del asesor\n\n${nombreColab(cr.colaborador||'victor')} · ${cr.comision}% de ${fmt(res.interesAplicado)} de interés cobrado\n\nTienes que pasarle: ${fmt(comisionAsesor)}\n\n(El acumulado del mes está en Asignaciones → Comisiones por pagar)`), 300);
+      if (comisionAsesor > 0 || comisionRef > 0) {
+        let avisosCom = [];
+        if (comisionAsesor > 0) avisosCom.push(`💸 COMISIÓN DEL ASESOR\n${nombreColab(cr.colaborador||'victor')} · ${cr.comision}% de ${fmt(res.interesAplicado)} → pasarle ${fmt(comisionAsesor)}`);
+        if (comisionRef > 0) avisosCom.push(`🎁 COMISIÓN DE REFERIDO\nPara: ${cr.referidoPor} · ${cr.comisionReferido}% de ${fmt(res.interesAplicado)} → ${fmt(comisionRef)}\n(Registrada como PENDIENTE en la pestaña Referidos)`);
+        setTimeout(() => alert(avisosCom.join('\n\n')), 300);
       }
       localStorage.setItem('gid-cartera', JSON.stringify(CARTERA));
       if (cr.correo && cr.correo.includes('@') && cr.estado === 'vigente') {
@@ -4859,9 +5036,16 @@ function previewComisionAsesor(cr, monto) {
   return lineaG + _previewComision(cr, Math.max(0, monto - gp));
 }
 function _previewComision(cr, monto) {
-  if (!cr || !cr.asignado || !(cr.comision > 0) || !(monto > 0)) return '';
+  if (!cr || !(monto > 0)) return '';
   const aInt = Math.min(monto, interesPendienteCiclo(cr));
-  return `<div style="margin-top:8px;padding:10px;border:1px solid var(--blue);border-radius:8px;font-size:12px">💸 Asesor: <strong>${nombreColab(cr.colaborador||'victor')}</strong> · ${cr.comision}% de ${fmt(aInt)} de interés → <strong style="color:var(--green)">pasarle ${fmt(r2(aInt*cr.comision/100))}</strong></div>`;
+  let out = '';
+  if (cr.asignado && cr.comision > 0) {
+    out += `<div style="margin-top:8px;padding:10px;border:1px solid var(--blue);border-radius:8px;font-size:12px">💸 Asesor: <strong>${nombreColab(cr.colaborador||'victor')}</strong> · ${cr.comision}% de ${fmt(aInt)} de interés → <strong style="color:var(--green)">pasarle ${fmt(r2(aInt*cr.comision/100))}</strong></div>`;
+  }
+  if (cr.referidoPor && cr.comisionReferido > 0 && aInt > 0) {
+    out += `<div style="margin-top:8px;padding:10px;border:1px solid var(--green);border-radius:8px;font-size:12px">🎁 Referido por: <strong>${cr.referidoPor}</strong> · ${cr.comisionReferido}% de ${fmt(aInt)} de interés → <strong style="color:var(--green)">comisión ${fmt(r2(aInt*cr.comisionReferido/100))}</strong></div>`;
+  }
+  return out;
 }
 function calcularPagoManual() {
   const cr = buscarCreditoReal(_pagoManualCid);
@@ -5012,8 +5196,10 @@ async function confirmarPagoManual() {
   cr.historial.push({ fecha: new Date().toLocaleDateString('es-VE'), monto, interes: res.interesAplicado, mora: res.moraAplicada,
     aCapital: res.aCapital, accionResto: accionRestoPM, metodo: metodoVal, notas: notasVal, tipo: esAnticipado ? 'abono_anticipado' : 'manual' });
   const comisionPM = (cr.asignado && cr.comision > 0) ? r2(res.interesAplicado * cr.comision / 100) : 0;
+  const comisionRefPM = (cr.referidoPor && cr.comisionReferido > 0 && res.interesAplicado > 0) ? r2(res.interesAplicado * cr.comisionReferido / 100) : 0;
   const mensaje = '✓ Pago registrado' + res.mensaje + (res.excedente > 0 ? ` · ⚠ Excedente NO aplicado: ${fmt(res.excedente)}` : '') +
-    (comisionPM > 0 ? `\n\n💸 COMISIÓN DEL ASESOR\n${nombreColab(cr.colaborador||'victor')} · ${cr.comision}% de ${fmt(res.interesAplicado)} de interés cobrado\nTienes que pasarle: ${fmt(comisionPM)}` : '');
+    (comisionPM > 0 ? `\n\n💸 COMISIÓN DEL ASESOR\n${nombreColab(cr.colaborador||'victor')} · ${cr.comision}% de ${fmt(res.interesAplicado)} de interés cobrado\nTienes que pasarle: ${fmt(comisionPM)}` : '') +
+    (comisionRefPM > 0 ? `\n\n🎁 COMISIÓN DE REFERIDO\nPara: ${cr.referidoPor} · ${cr.comisionReferido}% de ${fmt(res.interesAplicado)} → ${fmt(comisionRefPM)}\n(Registrada como PENDIENTE en la pestaña Referidos)` : '');
 
   const capitalFinal = cr.capital;
   const interesFinal = res.interesAplicado; // lo REALMENTE aplicado
@@ -5036,20 +5222,29 @@ async function confirmarPagoManual() {
     if (!data || data.resultado !== 'ok') throw new Error('Apps Script no confirmó el registro del pago manual: ' + JSON.stringify(data));
   }
 
+  const pasosPM = [
+    'Registrando el pago en la hoja Pagos…',
+    'Guardando el ciclo de interés del crédito…',
+    'Sincronizando el crédito con Sheets…',
+    'Verificando en Sheets que quedó correcto…'
+  ];
+  const fnsPM = [
+    () => registrarEnSheetsConfirmado(),
+    () => persistirCicloInteresConfirmado(cr),
+    () => sincronizarCarteraConfirmado(cr.id, { capital: capitalFinal, mes: cr.mes, estado: cr.estado }),
+    async () => {}
+  ];
+  if (comisionRefPM > 0) {
+    pasosPM.push('Registrando comisión de referido en la hoja Referidos…');
+    fnsPM.push(() => registrarComisionReferidoConfirmado({
+      referidor: cr.referidoPor, clienteReferido: cr.clienteNombre, creditoId: cr.id,
+      interesCobrado: res.interesAplicado, porcentaje: cr.comisionReferido, comision: comisionRefPM
+    }));
+  }
   await coEjecutar({
     titulo: 'Registrando pago manual de ' + cr.clienteNombre,
-    pasos: [
-      'Registrando el pago en la hoja Pagos…',
-      'Guardando el ciclo de interés del crédito…',
-      'Sincronizando el crédito con Sheets…',
-      'Verificando en Sheets que quedó correcto…'
-    ],
-    fns: [
-      () => registrarEnSheetsConfirmado(),
-      () => persistirCicloInteresConfirmado(cr), // antes faltaba: el abono se "olvidaba" al recargar
-      () => sincronizarCarteraConfirmado(cr.id, { capital: capitalFinal, mes: cr.mes, estado: cr.estado }),
-      async () => {}
-    ],
+    pasos: pasosPM,
+    fns: fnsPM,
     msgExito: `Pago manual confirmado. Capital verificado en Sheets: ${fmt(capitalFinal)}.`,
     msgError: 'No se pudo confirmar el pago manual en Sheets. No lo repitas — usa Reintentar.',
     onExito: () => {
@@ -5332,6 +5527,8 @@ function abrirEditarCredito(cid) {
   setVal('ec-gastos', Number(cr.gastosAdmin) > 0 ? cr.gastosAdmin : '');
   setVal('ec-gastos-modo', cr.gastosModo || 'cobro');
   setVal('ec-motivo', '');
+  setVal('ec-referido', cr.referidoPor || '');
+  setVal('ec-com-referido', cr.comisionReferido > 0 ? cr.comisionReferido : '');
 
   const comWrap = document.getElementById('ec-com-wrap');
   if (comWrap) comWrap.style.display = (cr.colaborador || cr.asignado) ? 'block' : 'none';
@@ -5358,6 +5555,8 @@ async function guardarEdicionCredito() {
   const colaborador = document.getElementById('ec-asignar').value || '';
   const asignado  = !!colaborador;
   const comision  = asignado ? (parseFloat(document.getElementById('ec-comision').value) || 0) : 0;
+  const referidoPorE = (document.getElementById('ec-referido')?.value || '').trim();
+  const comisionReferidoE = referidoPorE ? (parseFloat(document.getElementById('ec-com-referido')?.value) || comisionReferidoPorCapital(capital)) : 0;
 
   if (!capital || !tasa) { alert('Capital y tasa son obligatorios.'); return; }
   const { gastosAdmin, gastosModo } = leerGastosForm('ec');
@@ -5391,6 +5590,8 @@ async function guardarEdicionCredito() {
       cred.asignado         = asignado;
       cred.colaborador      = colaborador;
       cred.comision         = comision;
+      cred.referidoPor      = referidoPorE;
+      cred.comisionReferido = comisionReferidoE;
 
       // Si el admin corrigió el capital O la tasa a mano, cualquier interés que
       // ya estuviera "fijado" para este ciclo (por ejemplo, tras un abono
@@ -6311,6 +6512,19 @@ async function guardarCliente() {
         <input id="rs-comision" class="finput" type="number" placeholder="20" step="0.5">
       </div>
     </div>
+    <hr style="border-color:var(--border);margin:12px 0">
+    <div style="font-size:11px;letter-spacing:1px;color:var(--green);text-transform:uppercase;margin-bottom:10px">🎁 Programa de referidos (opcional)</div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">Referido por (cliente)</label>
+        <input id="rs-referido" class="finput" type="text" placeholder="Nombre o cédula del referidor" oninput="autoPorcentajeReferido('rs')">
+      </div>
+      <div class="fgroup">
+        <label class="flabel">Comisión referido (%)</label>
+        <input id="rs-com-referido" class="finput" type="number" step="0.5" min="0" placeholder="5% (>$1,000) o 3%">
+        <div style="font-size:10px;color:var(--muted);margin-top:4px">Auto: 5% si capital > $1,000 · 3% si ≤ $1,000</div>
+      </div>
+    </div>
     <div class="factions">
       <button class="btn btn-o" onclick="closeModal('modal-revisar-sol')">Cancelar</button>
       <button class="btn btn-g" onclick="confirmarAprobacion()">✓ Aprobar y crear crédito</button>
@@ -6530,6 +6744,18 @@ async function guardarCliente() {
       <div class="fgroup" id="ec-com-wrap" style="display:none">
         <label class="flabel">Comisión (%)</label>
         <input id="ec-comision" class="finput" type="number" step="0.5" placeholder="20">
+      </div>
+    </div>
+    <hr style="border-color:var(--border);margin:12px 0">
+    <div style="font-size:11px;letter-spacing:1px;color:var(--green);text-transform:uppercase;margin-bottom:10px">🎁 Programa de referidos (opcional)</div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">Referido por (cliente)</label>
+        <input id="ec-referido" class="finput" type="text" placeholder="Nombre o cédula del referidor" oninput="autoPorcentajeReferido('ec')">
+      </div>
+      <div class="fgroup">
+        <label class="flabel">Comisión referido (%)</label>
+        <input id="ec-com-referido" class="finput" type="number" step="0.5" min="0" placeholder="5% (>$1,000) o 3%">
       </div>
     </div>
     <div class="factions">
