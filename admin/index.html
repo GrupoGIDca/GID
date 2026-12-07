@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.4 · 2026-12-07 · Sistema de referidos (5% >$1,000 / 3% <=$1,000)';
+const APP_VERSION = 'v8.5 · 2026-12-07 · Referidos + PIN automático portal + avisos de contrato al asesor';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -605,6 +605,60 @@ async function actualizarEstadoReferidoConfirmado(fila, estado) {
   try { data = await resp.json(); } catch (e) { throw new Error('Respuesta no-JSON al actualizar referido.'); }
   if (!data || data.resultado !== 'ok') throw new Error('No se confirmó el cambio de estado del referido: ' + JSON.stringify(data));
   return data;
+}
+
+// ── ACCESO AUTOMÁTICO AL PORTAL DEL CLIENTE ───────────────────────
+async function enviarAccesoPortalConfirmado(datos) {
+  const resp = await fetchBackendConReintentos(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify({
+      tipo: 'enviar_acceso_portal',
+      cedula: datos.cedula || '',
+      nombre: datos.nombre || '',
+      correo: datos.correo || '',
+      telefono: datos.telefono || ''
+    })
+  }, 2);
+  let data;
+  try { data = await resp.json(); } catch (e) { throw new Error('Respuesta no-JSON al enviar acceso al portal.'); }
+  if (!data || data.resultado !== 'ok') throw new Error('No se pudo generar/enviar el PIN del portal: ' + JSON.stringify(data));
+  return data;
+}
+
+async function enviarAccesoCliente(cedEnc, nomEnc, corEnc, telEnc) {
+  const cedula = decodeURIComponent(cedEnc || '').replace(/[^0-9]/g, '');
+  const nombre = decodeURIComponent(nomEnc || '');
+  const correo = decodeURIComponent(corEnc || '').trim();
+  const telefono = decodeURIComponent(telEnc || '').trim();
+  if (!cedula) { alert('Este cliente no tiene cédula registrada. Agrégala primero con "Editar".'); return; }
+  const msgConf = correo && correo.includes('@')
+    ? `¿Generar/enviar las credenciales del Portal del Cliente a ${nombre} (${correo})?\n\n(Si ya tiene PIN, se mantiene el mismo sin cambiarlo.)`
+    : `${nombre} no tiene correo registrado.\n\n¿Generar su PIN de 4 dígitos para enviárselo por WhatsApp?`;
+  if (!confirm(msgConf)) return;
+
+  let resPortal = null;
+  await coEjecutar({
+    titulo: 'Generando acceso al portal',
+    pasos: ['Generando/verificando PIN y enviando credenciales…'],
+    fns: [async () => { resPortal = await enviarAccesoPortalConfirmado({ cedula, nombre, correo, telefono }); }],
+    msgExito: resPortal && resPortal.correoEnviado ? 'Credenciales enviadas por correo.' : 'PIN generado y guardado en Sheets.',
+    msgError: 'No se pudo procesar el acceso al portal.',
+    onExito: async () => {
+      try { await cargarClientesSheet(true); } catch (e) {}
+      renderTablaClientesDB();
+      if (!resPortal) return;
+      const textoWA = `*GID · Portal del Cliente*\nHola ${nombre.split(' ')[0]} 👋\n\nYa puedes consultar tu crédito, saldo e historial de pagos aquí:\n🔗 https://grupogidca.github.io/GID/portal/\n\n• Usuario (Cédula): ${resPortal.cedula}\n• Tu PIN personal: ${resPortal.pin}\n\nGuarda estos datos y no los compartas con terceros. ¡Gracias por confiar en GID! 🌱`;
+      if (resPortal.correoEnviado) {
+        if (confirm(`✅ Credenciales enviadas a ${resPortal.correo}\n\nUsuario: ${resPortal.cedula}\nPIN: ${resPortal.pin}\n\n¿Quieres abrir WhatsApp para enviárselas también por ahí?`)) {
+          abrirWhatsApp(telefono, textoWA);
+        }
+      } else {
+        if (confirm(`🔑 PIN listo en Sheets (el cliente no tiene correo)\n\nUsuario: ${resPortal.cedula}\nPIN: ${resPortal.pin}\n\n¿Abrir WhatsApp con las instrucciones listas para enviar?`)) {
+          abrirWhatsApp(telefono, textoWA);
+        }
+      }
+    }
+  });
 }
 
 
@@ -2767,9 +2821,19 @@ async function guardarCredito() {
       if (cedula) actualizarClienteEnSheetsConfirmado(cedula, telefonoVal, correoVal, '', nombre, '')
         .catch(e => console.warn('No se pudo registrar en Clientes:', e));
       if (requiereFirma) {
-        await enviarContratoFirma({ creditoId: crId, nombre, cedula, correo: correoVal, capital, tasa, dia, forma });
+        await enviarContratoFirma({ creditoId: crId, nombre, cedula, correo: correoVal, capital, tasa, dia, forma, colaborador });
       } else {
-        alert(`✓ Crédito de ${fmt(capital)} al ${tasa}% registrado y confirmado en Sheets para ${nombre}.`);
+        let extraPin = '';
+        if (cedula) {
+          try {
+            const rp = await enviarAccesoPortalConfirmado({ cedula, nombre, correo: correoVal, telefono: telefonoVal });
+            extraPin = rp.correoEnviado
+              ? `\n\n🔐 Credenciales del Portal enviadas a ${rp.correo} (PIN: ${rp.pin}).`
+              : `\n\n🔑 PIN del Portal generado: ${rp.pin} (sin correo registrado para envío automático).`;
+            cargarClientesSheet(true).catch(() => {});
+          } catch (eP) { console.warn('No se pudo enviar acceso al portal:', eP); }
+        }
+        alert(`✓ Crédito de ${fmt(capital)} al ${tasa}% registrado y confirmado en Sheets para ${nombre}.${extraPin}`);
       }
     }
   });
@@ -2785,7 +2849,8 @@ async function enviarContratoFirma(datos) {
         tipo: 'crear_contrato',
         creditoId: datos.creditoId, nombre: datos.nombre, cedula: datos.cedula,
         correo: datos.correo, capital: datos.capital, tasa: datos.tasa,
-        dia: datos.dia, forma_entrega: datos.forma
+        dia: datos.dia, forma_entrega: datos.forma,
+        colaborador: datos.colaborador || ''
       })
     }, 2);
     const d = await resp.json();
@@ -3601,9 +3666,9 @@ async function confirmarAprobacion() {
       if (requiereFirma) {
         // El crédito quedó PENDIENTE DE FIRMA: se manda el contrato en vez del
         // correo simple de aprobación (el de firma ya incluye las pautas).
-        await enviarContratoFirma({ creditoId: crId, nombre, cedula, correo, capital, tasa, dia, forma });
+        await enviarContratoFirma({ creditoId: crId, nombre, cedula, correo, capital, tasa, dia, forma, colaborador });
       } else {
-        // Activación directa: correo de aprobación simple (no crítico).
+        // Activación directa: correo de aprobación simple + credenciales del portal.
         if (correoValido) {
           const interes = Math.ceil(capital * tasa / 100);
           fetchBackendConReintentos(BACKEND_URL + '/sheets/notificar-aprobacion', {
@@ -3612,7 +3677,17 @@ async function confirmarAprobacion() {
             body: JSON.stringify({ nombre, correo, capital, tasa, interes, dia, mes, notas, gastosAdmin, gastosModo })
           }).catch(e => console.warn('Email no enviado:', e));
         }
-        alert(`✓ Solicitud aprobada y confirmada. Crédito de ${fmt(capital)} al ${tasa}% creado para ${nombre}.`);
+        let extraPin = '';
+        if (cedula) {
+          try {
+            const rp = await enviarAccesoPortalConfirmado({ cedula, nombre, correo: correoValido ? correo : '', telefono: telefonoSol });
+            extraPin = rp.correoEnviado
+              ? `\n\n🔐 Credenciales del Portal enviadas a ${rp.correo} (PIN: ${rp.pin}).`
+              : `\n\n🔑 PIN del Portal generado: ${rp.pin} (sin correo registrado).`;
+            cargarClientesSheet(true).catch(() => {});
+          } catch (eP) { console.warn('No se pudo enviar acceso al portal:', eP); }
+        }
+        alert(`✓ Solicitud aprobada y confirmada. Crédito de ${fmt(capital)} al ${tasa}% creado para ${nombre}.${extraPin}`);
       }
     }
   });
@@ -5782,7 +5857,7 @@ async function generarContratoGID(cid, btn) {
     if (!correoFinal || !correoFinal.includes('@')) { alert('El cliente no tiene correo registrado. Agrégaselo en Base de clientes para poder enviarle el contrato de firma.'); return; }
     if (!confirm('Reenviar el contrato de firma a ' + cr.clienteNombre + ' (' + correoFinal + ')?')) return;
     const t = btn ? btn.textContent : ''; if (btn) { btn.textContent = '...'; btn.disabled = true; }
-    await enviarContratoFirma({ creditoId: cr.id, nombre: cr.clienteNombre, cedula: cr.clienteCedula || '', correo: correoFinal, capital: cr.capital, tasa: cr.tasa, dia: cr.dia, forma: cr.formaEntrega || 'efectivo_usd' });
+    await enviarContratoFirma({ creditoId: cr.id, nombre: cr.clienteNombre, cedula: cr.clienteCedula || '', correo: correoFinal, capital: cr.capital, tasa: cr.tasa, dia: cr.dia, forma: cr.formaEntrega || 'efectivo_usd', colaborador: cr.colaborador || (cr.asignado ? 'victor' : '') });
     if (btn) { btn.textContent = t; btn.disabled = false; }
     return;
   }
@@ -6167,7 +6242,10 @@ function renderTablaClientesDB() {
       <td style="text-align:center">${c.creditos}</td>
       <td>${fmt(c.capitalTotal)}</td>
       <td><code style="background:var(--bg2);padding:2px 6px;border-radius:4px;font-size:11px">${c.pin||'—'}</code></td>
-      <td><button class="btn btn-o" style="font-size:11px;padding:4px 8px" onclick="editarCliente('${encodeURIComponent(c.cedula||c.nombre)}')">✎ Editar</button></td>
+      <td><div style="display:flex;gap:5px;flex-wrap:wrap">
+        <button class="btn btn-o" style="font-size:11px;padding:4px 8px;color:var(--green);border-color:var(--green)" onclick="enviarAccesoCliente('${encodeURIComponent(c.cedula||'')}','${encodeURIComponent(c.nombre||'')}','${encodeURIComponent(c.correo||'')}','${encodeURIComponent(c.telefono||'')}')">🔑 Acceso</button>
+        <button class="btn btn-o" style="font-size:11px;padding:4px 8px" onclick="editarCliente('${encodeURIComponent(c.cedula||c.nombre)}')">✎ Editar</button>
+      </div></td>
     </tr>`).join('')}
     </tbody>
   </table>`;
