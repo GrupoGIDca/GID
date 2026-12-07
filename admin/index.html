@@ -557,7 +557,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.2 · 2026-10-21 · Gastos admin, adelantos, ampliaciones, dashboard real';
+const APP_VERSION = 'v8.3 · 2026-12-07 · Orden cronológico de créditos con cambio de año';
 
 // Colaboradores (socios). La clave coincide con el usuario de login (app.py) y con
 // lo que se guarda en la col Colaborador de Creditos. Para agregar otro: una línea
@@ -1933,7 +1933,7 @@ function renderCreditos() {
         <option value="cancelado">Cerrados (${allCredits().filter(c=>c.estado==='cancelado'||c.estado==='cerrado').length})</option>
         <option value="vencido">Vencidos</option>
       </select>
-      <select id="cr-orden" class="finput" style="width:180px" onchange="aplicarFiltrosCreditos()">
+      <select id="cr-orden" class="finput" style="width:180px" onchange="_crSortCol=this.value;_crSortDir=1;aplicarFiltrosCreditos()">
         <option value="nombre">Por nombre</option>
         <option value="vencimiento">Por vencimiento</option>
         <option value="capital">Por capital</option>
@@ -1967,6 +1967,8 @@ let _crSortDir = 1; // 1=asc, -1=desc
 function sortByCol(col) {
   if (_crSortCol === col) _crSortDir *= -1;
   else { _crSortCol = col; _crSortDir = 1; }
+  const selOrden = document.getElementById('cr-orden');
+  if (selOrden) selOrden.value = col;
   aplicarFiltrosCreditos();
 }
 
@@ -1993,7 +1995,13 @@ function aplicarFiltrosCreditos() {
   // Ordenar (usa _crSortCol y _crSortDir para clicks en encabezados)
   const col = _crSortCol || orden;
   const dir = _crSortDir;
-  if (col === 'vencimiento') creds.sort((a,b) => dir * (a.mes===b.mes ? a.dia-b.dia : a.mes-b.mes));
+  if (col === 'vencimiento') creds.sort((a,b) => {
+    const aOk = a.dia > 0 && a.mes > 0, bOk = b.dia > 0 && b.mes > 0;
+    if (!aOk && !bOk) return 0;
+    if (!aOk) return 1;
+    if (!bOk) return -1;
+    return dir * (fechaVencimientoCercana(a.dia, a.mes) - fechaVencimientoCercana(b.dia, b.mes));
+  });
   else if (col === 'capital') creds.sort((a,b) => dir * (b.capital-a.capital));
   else if (col === 'tasa')    creds.sort((a,b) => dir * (b.tasa-a.tasa));
   else creds.sort((a,b) => dir * a.clienteNombre.localeCompare(b.clienteNombre));
