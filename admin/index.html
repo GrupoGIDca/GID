@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.5 · 2026-12-07 · Referidos + PIN automático portal + avisos de contrato al asesor';
+const APP_VERSION = 'v8.6 · 2026-12-08 · Persistencia de correcciones de pago y rastro de auditoría';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -4053,22 +4053,37 @@ function toggleEditPago(idx) {
   vista.style.display = abierto ? 'block' : 'none';
 }
 
+const _pagosCorregidos = {};
 function aplicarCorreccion(idx) {
   const monto  = document.getElementById('edit-monto-'+idx).value;
   const metodo = document.getElementById('edit-metodo-'+idx).value;
   const tipo   = document.getElementById('edit-tipo-'+idx).value;
   const notas  = document.getElementById('edit-notas-'+idx).value;
   if (!monto || parseFloat(monto) <= 0) { alert('Ingresa un monto válido.'); return; }
+  // Conservar el monto original reportado por el cliente para el rastro de auditoría
+  if (!_pagosCorregidos[idx]) {
+    _pagosCorregidos[idx] = {
+      montoOriginal: (PAGOS_RAW[idx] && PAGOS_RAW[idx][4]) ? String(PAGOS_RAW[idx][4]) : ''
+    };
+  }
+  const montoFmt = '$' + parseFloat(monto).toFixed(2) + ' USD';
+  _pagosCorregidos[idx].monto = montoFmt;
+  _pagosCorregidos[idx].tipo = tipo;
+  _pagosCorregidos[idx].metodo = metodo;
+  _pagosCorregidos[idx].notas = notas;
+
   // Actualizar la vista con los datos corregidos
   const dispMonto  = document.getElementById('disp-monto-'+idx);
   const dispMetodo = document.getElementById('disp-metodo-'+idx);
   const dispTipo   = document.getElementById('disp-tipo-'+idx);
-  if (dispMonto)  dispMonto.textContent  = '$ ' + parseFloat(monto).toFixed(2) + ' USD ✎';
+  const dispNotas  = document.getElementById('disp-notas-'+idx);
+  if (dispMonto)  dispMonto.textContent  = montoFmt + ' ✎';
   if (dispMetodo) dispMetodo.textContent = metodo;
   if (dispTipo)   dispTipo.textContent   = tipo;
+  if (dispNotas)  dispNotas.textContent  = notas;
   // Actualizar también en PAGOS_RAW para que aprobarPago use el monto correcto
   if (PAGOS_RAW[idx]) {
-    PAGOS_RAW[idx][4] = '$ ' + parseFloat(monto).toFixed(2) + ' USD';
+    PAGOS_RAW[idx][4] = montoFmt;
     PAGOS_RAW[idx][5] = tipo;
     PAGOS_RAW[idx][6] = metodo;
     PAGOS_RAW[idx][8] = notas;
@@ -4089,12 +4104,18 @@ function toggleMoraInput(idx) {
 
 // Versión CONFIRMADA: lanza error si el Apps Script no responde resultado:'ok'.
 // Úsala dentro de coEjecutar para operaciones críticas de dinero.
-async function actualizarEstadoPagoEnSheetsConfirmado(idx, nuevoEstado, creditoId, snapshot) {
+async function actualizarEstadoPagoEnSheetsConfirmado(idx, nuevoEstado, creditoId, snapshot, correccion) {
   const fila = idx + 2; // +2: fila 1 es encabezado, idx es base 0
   let url = `${SCRIPT_URL}?token=${GID_TOKEN}&action=updatePago&fila=${fila}&estado=${nuevoEstado}`;
   if (creditoId) url += `&creditoId=${encodeURIComponent(creditoId)}`;
   if (snapshot) {
     url += `&capitalAntes=${snapshot.capitalAntes}&interes=${snapshot.interes}&mora=${snapshot.mora}&capitalDespues=${snapshot.capitalDespues}`;
+  }
+  if (correccion) {
+    if (correccion.monto) url += `&monto=${encodeURIComponent(correccion.monto)}`;
+    if (correccion.tipo) url += `&tipo=${encodeURIComponent(correccion.tipo)}`;
+    if (correccion.metodo) url += `&metodo=${encodeURIComponent(correccion.metodo)}`;
+    if (correccion.mensaje !== undefined) url += `&mensaje=${encodeURIComponent(correccion.mensaje)}`;
   }
   const resp = await fetchBackendConReintentos(url, {}, 2);
   let data;
@@ -4452,8 +4473,25 @@ async function aprobarPago(idx, nombre, cedula, montoStr) {
     'Sincronizando el crédito con Sheets…',
     'Verificando en Sheets que quedó correcto…'
   ];
+  // Si el pago fue corregido por el admin, persistir Monto/Tipo/Método/Mensaje en Sheets con rastro de auditoría
+  let correccionPago = null;
+  if (_pagosCorregidos[idx]) {
+    const corr = _pagosCorregidos[idx];
+    const montoAplicadoTxt = '$' + montoNum.toFixed(2) + ' USD';
+    const baseMsg = String(corr.notas || '').trim();
+    const etiquetaAud = `[Corregido: reportado ${corr.montoOriginal || montoStr} → aplicado ${montoAplicadoTxt}]`;
+    const msgFinal = baseMsg && baseMsg !== 'Sin comentarios'
+      ? (baseMsg.includes('[Corregido:') ? baseMsg : `${baseMsg} · ${etiquetaAud}`)
+      : etiquetaAud;
+    correccionPago = {
+      monto: montoAplicadoTxt,
+      tipo: corr.tipo,
+      metodo: corr.metodo,
+      mensaje: msgFinal
+    };
+  }
   const fnsAp = [
-    () => actualizarEstadoPagoEnSheetsConfirmado(idx, 'APROBADO', cr.id, snapshotPago),
+    () => actualizarEstadoPagoEnSheetsConfirmado(idx, 'APROBADO', cr.id, snapshotPago, correccionPago),
     () => persistirCicloInteresConfirmado(cr),
     () => sincronizarCarteraConfirmado(cr.id, { capital: capitalFinal, mes: cr.mes, estado: cr.estado }),
     async () => { /* la verificación ya se hizo dentro del paso anterior */ }
