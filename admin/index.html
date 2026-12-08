@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.8 · 2026-12-08 · Botón Ya aplicado (duplicado) + rescate de comprobantes';
+const APP_VERSION = 'v8.9 · 2026-12-08 · Fecha y hora visibles en reportes de pago pendientes';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -3908,20 +3908,24 @@ function renderPagosPendientes() {
     });
 
     lista.innerHTML = pendientes.map(({r, originalIdx}) => {
-      // Fecha: convertir cualquier formato a dd/mm/yyyy
+      // Fecha y hora del reporte (conservar hora exacta para auditoría)
       const fechaRaw = r[0];
       let fecha = '—';
       if (fechaRaw) {
         if (fechaRaw instanceof Date) {
-          fecha = fechaRaw.toLocaleDateString('es-VE');
+          fecha = fechaRaw.toLocaleString('es-VE', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', hour12:true });
         } else {
-          const s = String(fechaRaw);
-          // Formato ISO: 2026-05-06T...
+          const s = String(fechaRaw).replace(/^'/, '').trim();
           if (s.includes('T') || s.match(/^\d{4}-/)) {
-            const parts = s.split('T')[0].split('-');
-            fecha = parts[2] + '/' + parts[1] + '/' + parts[0];
+            const dObj = new Date(s);
+            if (!isNaN(dObj.getTime())) {
+              fecha = dObj.toLocaleString('es-VE', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', hour12:true });
+            } else {
+              const parts = s.split('T')[0].split('-');
+              fecha = parts[2] + '/' + parts[1] + '/' + parts[0];
+            }
           } else {
-            fecha = s.split(' ')[0]; // tomar solo la fecha si viene con hora
+            fecha = s; // dd/MM/yyyy HH:mm:ss tal cual viene de Sheets
           }
         }
       }
@@ -3959,6 +3963,7 @@ function renderPagosPendientes() {
           <div>
             <div style="font-size:14px;font-weight:500;color:var(--text)">${nombre}</div>
             <div style="font-size:11px;color:var(--muted)">${cedula} · ${correo}</div>
+            <div style="font-size:11px;color:var(--blue);margin-top:3px">📅 Reportado: <strong>${fecha}</strong></div>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
             <span class="badge ba">Pendiente</span>
