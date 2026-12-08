@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.6 · 2026-12-08 · Persistencia de correcciones de pago y rastro de auditoría';
+const APP_VERSION = 'v8.8 · 2026-12-08 · Botón Ya aplicado (duplicado) + rescate de comprobantes';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -3867,23 +3867,44 @@ function renderPagosPendientes() {
       return NaN;
     }
     const duplicadosPorIdx = {};
+    const aprobadoPrevioPorIdx = {};
+    const aprobadosTodos = PAGOS_RAW.filter(r => String(r[11]||'').toUpperCase().includes('APROB'));
     pendientes.forEach(({r, originalIdx}, i) => {
       const cedI = String(r[2]||'').replace(/[^0-9]/g,'');
       const nomI = String(r[1]||'').toLowerCase().trim();
-      const montoI = parsearMontoNum(r[4]);
+      const primerNomI = nomI.split(' ')[0];
+      const montoI = montoUSDDeTexto(r[4]) || parsearMontoNum(r[4]);
       const fechaI = parsearFechaNum(r[0]);
+      // 1) Duplicado contra otro PENDIENTE
       pendientes.forEach(({r: r2, originalIdx: idx2}, j) => {
         if (i === j) return;
         const cedJ = String(r2[2]||'').replace(/[^0-9]/g,'');
         const nomJ = String(r2[1]||'').toLowerCase().trim();
         const mismoCliente = (cedI && cedJ && cedI === cedJ) || (!cedI && !cedJ && nomI && nomI === nomJ);
         if (!mismoCliente) return;
-        const montoJ = parsearMontoNum(r2[4]);
+        const montoJ = montoUSDDeTexto(r2[4]) || parsearMontoNum(r2[4]);
         const fechaJ = parsearFechaNum(r2[0]);
         const montoParecido = !isNaN(montoI) && !isNaN(montoJ) && Math.abs(montoI - montoJ) <= 2;
         const fechaCercana = !isNaN(fechaI) && !isNaN(fechaJ) && Math.abs(fechaI - fechaJ) <= 3 * 86400000;
         if (montoParecido && fechaCercana) duplicadosPorIdx[originalIdx] = true;
       });
+      // 2) Ya existe un pago APROBADO parecido (±5 días, ±$5) o marcado por Apps Script
+      const matchAp = aprobadosTodos.find(ra => {
+        const cedA = String(ra[2]||'').replace(/[^0-9]/g,'');
+        const nomA = String(ra[1]||'').toLowerCase().trim();
+        const mismoCl = (cedI && cedA && cedI === cedA) || (primerNomI && primerNomI.length > 2 && nomA.includes(primerNomI));
+        if (!mismoCl) return false;
+        const montoA = montoUSDDeTexto(ra[4]) || parsearMontoNum(ra[4]);
+        const fechaA = parsearFechaNum(ra[0]);
+        const montoOk = !isNaN(montoI) && !isNaN(montoA) && Math.abs(montoI - montoA) <= 5;
+        const fechaOk = !isNaN(fechaI) && !isNaN(fechaA) && Math.abs(fechaI - fechaA) <= 5 * 86400000;
+        return montoOk && fechaOk;
+      });
+      if (matchAp) {
+        aprobadoPrevioPorIdx[originalIdx] = `${String(matchAp[0]||'').split(' ')[0]} · ${matchAp[4]||''}`;
+      } else if (String(r[11]||'').toUpperCase().includes('DUPLIC')) {
+        aprobadoPrevioPorIdx[originalIdx] = 'detectado al reportar';
+      }
     });
 
     lista.innerHTML = pendientes.map(({r, originalIdx}) => {
@@ -3909,6 +3930,7 @@ function renderPagosPendientes() {
       const comp1=r[9]||'', comp2=r[10]||'';
       const idx = originalIdx;
       const esDuplicado = duplicadosPorIdx[originalIdx];
+      const aprobadoPrevio = aprobadoPrevioPorIdx[originalIdx] || '';
       // Buscar cliente sugerido por nombre/cédula (solo para preselección)
       const clienteSug = CARTERA.find(c => c.nombre.toLowerCase().includes(nombre.toLowerCase().split(' ')[0]) || (c.cedula && String(c.cedula).includes(cedula)));
       // Mostrar TODOS los créditos vigentes de toda la cartera para permitir asignación manual
@@ -3930,7 +3952,8 @@ function renderPagosPendientes() {
         return `<option value="${cr.id}">${cr.clienteNombre}${sugerido} — $${cr.capital.toFixed(2)} al ${cr.tasa}% · ${intLabel}</option>`;
       }).join('');
       return `
-      <div class="com-card" id="pago-card-${idx}" style="margin-bottom:16px;border:1px solid ${esDuplicado?'var(--red)':'var(--border)'}">
+      <div class="com-card" id="pago-card-${idx}" style="margin-bottom:16px;border:1px solid ${(esDuplicado||aprobadoPrevio)?'var(--red)':'var(--border)'}">
+        ${aprobadoPrevio ? `<div style="background:rgba(251,191,36,0.14);border:1px solid var(--amber);color:var(--amber);font-size:11px;font-weight:600;padding:7px 10px;border-radius:6px;margin-bottom:10px">♻ Ya existe un pago APROBADO de este cliente (${aprobadoPrevio}). Si ya lo aplicaste manual, pulsa "♻ Ya aplicado" para archivarlo sin duplicar (y rescatar su comprobante).</div>` : ''}
         ${esDuplicado ? `<div style="background:rgba(239,68,68,0.15);color:var(--red);font-size:11px;font-weight:600;padding:6px 10px;border-radius:6px;margin-bottom:10px">⚠ Posible duplicado — hay otro pago pendiente del mismo cliente con monto y fecha parecidos. Revisa antes de aprobar ambos.</div>` : ''}
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px">
           <div>
@@ -4003,9 +4026,13 @@ function renderPagosPendientes() {
           <option value="">Seleccionar crédito...</option>
           ${optsCreditos}
         </select>
-        <div style="margin-bottom:12px;display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px">
-          <input type="checkbox" id="chk-anticipado-${idx}" style="width:16px;height:16px;cursor:pointer" onchange="toggleAbonoAnticipado(${idx})">
+        <div style="margin-bottom:8px;display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px">
+          <input type="checkbox" id="chk-anticipado-${idx}" style="width:16px;height:16px;cursor:pointer" onchange="toggleAbonoAnticipado(${idx},'anticipado')">
           <label for="chk-anticipado-${idx}" style="font-size:12px;color:var(--text2);cursor:pointer">Adelanto de pago — aún no llega su fecha (cubre el interés del ciclo y lo demás baja capital; el próximo interés se genera en la fecha de pago sobre el capital que quede)</label>
+        </div>
+        <div style="margin-bottom:12px;display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px">
+          <input type="checkbox" id="chk-solocap-${idx}" style="width:16px;height:16px;cursor:pointer" onchange="toggleAbonoAnticipado(${idx},'solocap')">
+          <label for="chk-solocap-${idx}" style="font-size:12px;color:var(--green);cursor:pointer">Solo abono a capital — 100% directo a capital (0% a interés · recalcula el interés del ciclo actual sin cambiar la fecha)</label>
         </div>
         <div id="campos-ciclo-normal-${idx}">
         <div class="frow" style="margin-bottom:10px">
@@ -4034,9 +4061,10 @@ function renderPagosPendientes() {
           <label for="chk-liquidar-${idx}" style="font-size:12px;color:var(--text2);cursor:pointer">Este pago liquida el crédito completo (cancelar al aprobar)</label>
         </div>
         </div>
-        <div style="display:flex;gap:8px">
-          <button class="btn btn-g" style="flex:1" onclick="aprobarPago(${idx},'${nombre}','${cedula}',document.getElementById('edit-monto-${idx}')?.value||'${monto}')">✓ Aprobar y aplicar</button>
-          <button class="btn btn-r" style="padding:8px 16px" onclick="rechazarPago(${idx})">✗ Rechazar</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-g" style="flex:1;min-width:150px" onclick="aprobarPago(${idx},'${nombre}','${cedula}',document.getElementById('edit-monto-${idx}')?.value||'${monto}')">✓ Aprobar y aplicar</button>
+          <button class="btn btn-o" style="padding:8px 12px;color:var(--amber);border-color:var(--amber)" onclick="marcarPagoDuplicado(${idx})" title="Archiva como ya aplicado sin tocar el crédito y copia el comprobante al pago manual aprobado">♻ Ya aplicado</button>
+          <button class="btn btn-r" style="padding:8px 14px" onclick="rechazarPago(${idx})">✗ Rechazar</button>
         </div>
       </div>`;
     }).join('');
@@ -4091,10 +4119,14 @@ function aplicarCorreccion(idx) {
   toggleEditPago(idx);
 }
 
-function toggleAbonoAnticipado(idx) {
-  const chk = document.getElementById('chk-anticipado-'+idx);
+function toggleAbonoAnticipado(idx, cual) {
+  const chkA = document.getElementById('chk-anticipado-'+idx);
+  const chkS = document.getElementById('chk-solocap-'+idx);
+  if (cual === 'anticipado' && chkA && chkA.checked && chkS) chkS.checked = false;
+  if (cual === 'solocap' && chkS && chkS.checked && chkA) chkA.checked = false;
   const wrap = document.getElementById('campos-ciclo-normal-'+idx);
-  if (wrap) wrap.style.display = (chk && chk.checked) ? 'none' : 'block';
+  const ocultar = (chkA && chkA.checked) || (chkS && chkS.checked);
+  if (wrap) wrap.style.display = ocultar ? 'none' : 'block';
 }
 
 function toggleMoraInput(idx) {
@@ -4247,6 +4279,27 @@ function _aplicarPagoACredito(cr, o) {
     cr.capital = 0; cr.estado = 'cancelado'; cr.fechaCierre = hoyTxt; cr.motivoCierre = 'Pago total';
     cr.interesCubiertoCiclo = cr.interesCicloActual; res.cancelado = true;
   };
+
+  // ── SOLO ABONO A CAPITAL (0% a interés · recalcula interés del ciclo) ──
+  if (o.soloCapital) {
+    let aCapital = monto;
+    if (aCapital > capitalAntes) { res.excedente = r2(aCapital - capitalAntes); aCapital = capitalAntes; }
+    if (aCapital > 0 && capitalAntes - aCapital <= TOL) {
+      if (!confirm(`Este abono a capital cubre TODO el saldo de ${quien} (${fmt(capitalAntes)}).` +
+          (res.excedente > 0 ? `\n⚠ Sobran ${fmt(res.excedente)} (devolver o registrar aparte).` : '') + `\n\n¿Cancelar el crédito?`)) return null;
+      res.aCapital = capitalAntes; cancelar();
+      res.mensaje = ' · Abono total a capital · Crédito cancelado.';
+      return res;
+    }
+    cr.capital = r2(capitalAntes - aCapital);
+    res.aCapital = aCapital;
+    const nuevoIntCiclo = Math.ceil(cr.capital * tasaEf(cr) / 100);
+    const cubPrev = Math.max(0, Number(cr.interesCubiertoCiclo) || 0);
+    cr.interesCicloActual = nuevoIntCiclo;
+    cr.interesCubiertoCiclo = Math.min(cubPrev, nuevoIntCiclo);
+    res.mensaje = ` · Solo capital: ${fmt(aCapital)} (nuevo capital: ${fmt(cr.capital)}) · Interés recalculado: ${fmt(interesPendienteCiclo(cr))} · Vence el ${cr.dia} de ${meses[cr.mes]}`;
+    return res;
+  }
 
   // Pago normal ANTES del vencimiento con el interés del ciclo ya cubierto: es
   // un abono a capital, no debe renovar antes de tiempo.
@@ -4406,6 +4459,8 @@ async function aprobarPago(idx, nombre, cedula, montoStr) {
   const forzarLiquidacion = chkLiquidar ? chkLiquidar.checked : false;
   const chkAnticipado = document.getElementById('chk-anticipado-'+idx);
   const esAbonoAnticipado = chkAnticipado ? chkAnticipado.checked : false;
+  const chkSoloCap = document.getElementById('chk-solocap-'+idx);
+  const esSoloCapital = chkSoloCap ? chkSoloCap.checked : false;
 
   // ── BLOQUEO: no se puede aprobar un pago reportado sin decir a qué crédito
   // pertenece — antes esto dejaba el dinero "en el aire" (marcado APROBADO
@@ -4439,7 +4494,7 @@ async function aprobarPago(idx, nombre, cedula, montoStr) {
     alert('⚠ No se encontró el crédito seleccionado (ID: ' + credId + '). No se aprobó nada — revisa la cartera antes de reintentar.');
     reactivar(); return;
   }
-  const moraTotal = (moraAplica && !esAbonoAnticipado) ? Math.min(moraDias, MORA_DIAS_CAPITALIZAR) * moraDiariaSegunCapital(cr.capital) : 0;
+  const moraTotal = (moraAplica && !esAbonoAnticipado && !esSoloCapital) ? Math.min(moraDias, MORA_DIAS_CAPITALIZAR) * moraDiariaSegunCapital(cr.capital) : 0;
 
   // Confirmación con los números REALES que se van a aplicar (si algo no cuadra,
   // se ve aquí antes de tocar nada).
@@ -4447,11 +4502,12 @@ async function aprobarPago(idx, nombre, cedula, montoStr) {
   if (!confirm(`Aplicar pago de ${nombre}\n\nMonto: ${fmt(montoNum)}\nCrédito: ${fmt(cr.capital)} al ${cr.tasa}% · interés pendiente del ciclo: ${fmt(intPend)}` + (gastosPend(cr) > 0 ? `\nGastos administrativos pendientes: ${fmt(gastosPend(cr))} (se cobran primero)` : '') +
       (moraTotal ? `\nMora: ${fmt(moraTotal)}` : '') +
       (cr.asignado && cr.comision > 0 ? `\nAsesor: ${nombreColab(cr.colaborador||'victor')} (${cr.comision}%) → comisión aprox. ${fmt(Math.min(montoNum, intPend) * cr.comision / 100)}` : '') +
+      (esSoloCapital ? `\nTipo: SOLO ABONO A CAPITAL (0% a interés → capital nuevo aprox. ${fmt(Math.max(0, cr.capital - Math.max(0, montoNum - gastosPend(cr))))})` : '') +
       (esAbonoAnticipado ? '\nTipo: ADELANTO DE PAGO (no renueva antes de la fecha; el próximo interés se genera ese día sobre el capital que quede)' : '') +
-      (!esAbonoAnticipado && montoNum > intPend + moraTotal + gastosPend(cr) ? `\n→ A capital: ${fmt(Math.min(montoNum - intPend - moraTotal - gastosPend(cr), cr.capital))}` : '') +
+      (!esAbonoAnticipado && !esSoloCapital && montoNum > intPend + moraTotal + gastosPend(cr) ? `\n→ A capital: ${fmt(Math.min(montoNum - intPend - moraTotal - gastosPend(cr), cr.capital))}` : '') +
       '\n\n¿Continuar?')) { reactivar(); return; }
 
-  const res = aplicarPagoACredito(cr, { monto: montoNum, moraTotal, accionResto, forzarLiquidacion, esAnticipado: esAbonoAnticipado });
+  const res = aplicarPagoACredito(cr, { monto: montoNum, moraTotal, accionResto, forzarLiquidacion, esAnticipado: esAbonoAnticipado, soloCapital: esSoloCapital });
   if (!res) { reactivar(); return; }
   if (!cr.historial) cr.historial = [];
   cr.historial.push({ fecha: new Date().toLocaleDateString('es-VE'), monto: montoNum, interes: res.interesAplicado,
@@ -4574,6 +4630,39 @@ async function rechazarPago(idx) {
         msg.textContent = '✗ Rechazado y confirmado en Sheets';
         card.appendChild(msg);
         setTimeout(() => card.remove(), 1500);
+      }
+    }
+  });
+}
+
+async function marcarPagoDuplicado(idx) {
+  if (!confirm('¿Marcar este reporte como YA APLICADO (DUPLICADO)?\n\nNo tocará el crédito ni el capital. Si trae comprobante y tu pago manual no lo tenía, se copiará automáticamente al pago aprobado.')) return;
+  let resDup = null;
+  await coEjecutar({
+    titulo: 'Archivando como ya aplicado',
+    pasos: ['Verificando comprobante y marcando como DUPLICADO en Sheets…'],
+    fns: [async () => {
+      const url = `${SCRIPT_URL}?token=${GID_TOKEN}&action=marcarDuplicado&fila=${idx + 2}`;
+      const resp = await fetchBackendConReintentos(url, {}, 2);
+      const data = await resp.json();
+      if (!data || data.resultado !== 'ok') throw new Error('No se confirmó el archivado: ' + JSON.stringify(data));
+      resDup = data;
+    }],
+    msgExito: 'Archivado como ya aplicado (duplicado).',
+    msgError: 'No se pudo archivar el reporte en Sheets.',
+    onExito: () => {
+      const card = document.getElementById('pago-card-'+idx);
+      if (card) {
+        card.style.transition = 'opacity 0.4s';
+        card.style.opacity = '0.4';
+        card.style.pointerEvents = 'none';
+        const msg = document.createElement('div');
+        msg.style.cssText = 'text-align:center;padding:10px;color:var(--amber);font-weight:500';
+        msg.textContent = (resDup && resDup.rescatado)
+          ? '♻ Archivado como duplicado · 📎 Comprobante copiado al pago aprobado'
+          : '♻ Archivado como ya aplicado (duplicado)';
+        card.appendChild(msg);
+        setTimeout(() => card.remove(), 2200);
       }
     }
   });
@@ -5131,15 +5220,20 @@ function abrirPagoManual(cid, nombre, capital, tasa) {
   document.getElementById('pm-resto').value = 'pendiente';
   document.getElementById('pm-liquidar').checked = false;
   document.getElementById('pm-anticipado').checked = false;
+  if (document.getElementById('pm-solocap')) document.getElementById('pm-solocap').checked = false;
   toggleAnticipadoManual();
   document.getElementById('pm-resultado').innerHTML = '';
   openModal('modal-pago-manual');
 }
 
-function toggleAnticipadoManual() {
-  const chk = document.getElementById('pm-anticipado');
+function toggleAnticipadoManual(cual) {
+  const chkA = document.getElementById('pm-anticipado');
+  const chkS = document.getElementById('pm-solocap');
+  if (cual === 'anticipado' && chkA && chkA.checked && chkS) chkS.checked = false;
+  if (cual === 'solocap' && chkS && chkS.checked && chkA) chkA.checked = false;
   const wrap = document.getElementById('pm-campos-ciclo-normal');
-  if (wrap) wrap.style.display = (chk && chk.checked) ? 'none' : 'block';
+  const ocultar = (chkA && chkA.checked) || (chkS && chkS.checked);
+  if (wrap) wrap.style.display = ocultar ? 'none' : 'block';
 }
 
 // Línea de comisión del asesor en la vista previa del pago manual.
@@ -5166,6 +5260,24 @@ function calcularPagoManual() {
   const montoTotal = parseFloat(document.getElementById('pm-monto').value)||0;
   const monto = Math.max(0, montoTotal - gastosPend(cr)); // lo que queda tras cobrar los gastos
   const esAnticipado = document.getElementById('pm-anticipado')?.checked || false;
+  const esSoloCapPM = document.getElementById('pm-solocap')?.checked || false;
+  const esSoloCap = document.getElementById('pm-solocap')?.checked || false;
+
+  if (esSoloCap) {
+    const aCapital = Math.min(monto, cr.capital);
+    const capitalNuevo = Math.max(0, r2(cr.capital - aCapital));
+    const nuevoInt = Math.ceil(capitalNuevo * tasaEf(cr) / 100);
+    let html = `<div style="background:var(--bg);border-radius:8px;padding:12px;margin-top:12px">
+      <div style="font-size:10px;letter-spacing:1px;color:var(--green);text-transform:uppercase;margin-bottom:8px">Resumen — solo abono a capital</div>
+      <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="color:var(--muted)">Capital actual</span><span>${fmt(cr.capital)}</span></div>
+      <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="color:var(--muted)">→ A interés</span><span>$ 0.00</span></div>
+      <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">→ A capital</span><span style="color:var(--green);font-weight:600">${monto>0?fmt(aCapital):'—'}</span></div>
+      <div style="display:flex;justify-content:space-between;padding:6px 0;margin-top:4px;border-top:1px solid var(--border)"><span style="color:var(--text)">Capital nuevo</span><span style="color:var(--green);font-weight:600;font-size:15px">${monto>0?fmt(capitalNuevo):'—'}</span></div>
+      <div style="margin-top:8px;font-size:11px;color:var(--muted)">El vencimiento (${cr.dia} de ${meses[cr.mes]}) se mantiene y el interés del ciclo se recalcula sobre el capital nuevo (${fmt(nuevoInt)}).</div>
+    </div>`;
+    document.getElementById('pm-resultado').innerHTML = html;
+    return;
+  }
 
   if (esAnticipado) {
     const interesPendiente = interesPendienteCiclo(cr);
@@ -5296,12 +5408,12 @@ async function confirmarPagoManual() {
 
   const moraAplicaPM = document.getElementById('pm-mora').value === 'si';
   const moraDiasPM = Math.min(parseInt(document.getElementById('pm-mora-dias').value)||0, MORA_DIAS_CAPITALIZAR);
-  const moraTotalPM = (!esAnticipado && moraAplicaPM) ? moraDiasPM * moraDiariaSegunCapital(cr.capital) : 0;
+  const moraTotalPM = (!esAnticipado && !esSoloCapPM && moraAplicaPM) ? moraDiasPM * moraDiariaSegunCapital(cr.capital) : 0;
   const accionRestoPM = document.getElementById('pm-resto').value;
   const res = aplicarPagoACredito(cr, {
     monto, moraTotal: moraTotalPM, accionResto: accionRestoPM,
     forzarLiquidacion: document.getElementById('pm-liquidar')?.checked || false,
-    esAnticipado
+    esAnticipado, soloCapital: esSoloCapPM
   });
   if (!res) return; // canceló una confirmación: no se tocó nada
   const esAnticipadoFlujo = esAnticipado;
@@ -5325,8 +5437,8 @@ async function confirmarPagoManual() {
         tipo: 'pago_directo',
         nombre: cr.clienteNombre, cedula: cr.clienteCedula || '', correo: cr.correo || '',
         monto_usd: monto, metodo: metodoVal, creditoId: cr.id,
-        tipo_abono: esAnticipadoFlujo ? 'abono_anticipado' : (res.aCapital > 0 ? 'capital_interes' : 'intereses'),
-        mensaje: notasVal || (esAnticipadoFlujo ? 'Abono anticipado' : 'Pago manual registrado por administrador'),
+        tipo_abono: esSoloCapPM ? 'solo_capital' : (esAnticipadoFlujo ? 'abono_anticipado' : (res.aCapital > 0 ? 'capital_interes' : 'intereses')),
+        mensaje: notasVal || (esSoloCapPM ? 'Abono solo a capital' : (esAnticipadoFlujo ? 'Abono anticipado' : 'Pago manual registrado por administrador')),
         capitalAntes: res.capitalAntes, interes: interesFinal, mora: moraFinal, capitalDespues: capitalFinal
       })
     }, 2);
@@ -6441,9 +6553,13 @@ async function guardarCliente() {
         </select>
       </div>
     </div>
-    <div style="margin-bottom:12px;display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px">
-      <input type="checkbox" id="pm-anticipado" style="width:16px;height:16px;cursor:pointer" onchange="toggleAnticipadoManual();calcularPagoManual()">
+    <div style="margin-bottom:8px;display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px">
+      <input type="checkbox" id="pm-anticipado" style="width:16px;height:16px;cursor:pointer" onchange="toggleAnticipadoManual('anticipado');calcularPagoManual()">
       <label for="pm-anticipado" style="font-size:12px;color:var(--text2);cursor:pointer">Adelanto de pago — aún no llega su fecha (cubre el interés del ciclo y lo demás baja capital; el próximo interés se genera en la fecha de pago sobre el capital que quede)</label>
+    </div>
+    <div style="margin-bottom:12px;display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px">
+      <input type="checkbox" id="pm-solocap" style="width:16px;height:16px;cursor:pointer" onchange="toggleAnticipadoManual('solocap');calcularPagoManual()">
+      <label for="pm-solocap" style="font-size:12px;color:var(--green);cursor:pointer">Solo abono a capital — 100% directo a capital (0% a interés · recalcula el interés del ciclo actual sin cambiar la fecha)</label>
     </div>
     <div class="fgroup">
       <label class="flabel">Notas (opcional)</label>
