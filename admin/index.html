@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v8.9 · 2026-12-08 · Fecha y hora visibles en reportes de pago pendientes';
+const APP_VERSION = 'v9.0 · 2026-12-08 · Aprobar solicitudes como ampliación de capital';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -3530,7 +3530,8 @@ function solicitudesAprobadasSinCredito() {
   const aFecha = v => { const f = leerFechaGID(v); return f ? new Date(f.ano, f.mes - 1, f.dia) : null; };
   const out = [];
   SOLICITUDES_RAW.forEach((r, i) => {
-    if (!String(r[12]||'').toUpperCase().includes('APROBADA')) return;
+    const _estH = String(r[12]||'').toUpperCase();
+    if (!_estH.includes('APROBADA') || _estH.includes('AMPLIACI')) return;
     const fSol = aFecha(r[0]); if (!fSol) return;
     if ((new Date() - fSol) > 120 * 864e5) return; // solo últimos 4 meses
     const ced = String(r[2]||'').replace(/[^0-9]/g,'').slice(0, 8);
@@ -3583,7 +3584,114 @@ function abrirRevisarSolicitud(idx) {
   const elRsComRef = document.getElementById('rs-com-referido');
   if (elRsRef) elRsRef.value = refSol;
   if (elRsComRef) elRsComRef.value = refSol ? comisionReferidoPorCapital(parseFloat(montoRaw) || 0) : '';
+
+  // Poblar selector de créditos existentes para permitir aprobar como ampliación
+  const cedSolNorm = String(cedula || '').replace(/[^0-9]/g, '');
+  const nomSolPrimer = String(nombre || '').toLowerCase().trim().split(' ')[0];
+  const activosSol = allCredits().filter(c => (c.estado === 'vigente' || c.estado === 'standby') && c.capital > 0);
+  const esDeEsteCliente = c => {
+    const cc = String(c.clienteCedula || '').replace(/[^0-9]/g, '');
+    return (cedSolNorm && cc && cc === cedSolNorm) || (nomSolPrimer && nomSolPrimer.length > 2 && String(c.clienteNombre || '').toLowerCase().includes(nomSolPrimer));
+  };
+  activosSol.sort((a, b) => (esDeEsteCliente(b) ? 1 : 0) - (esDeEsteCliente(a) ? 1 : 0) || a.clienteNombre.localeCompare(b.clienteNombre));
+  const selAmp = document.getElementById('rs-cred-ampliar');
+  const propios = activosSol.filter(esDeEsteCliente);
+  if (selAmp) {
+    selAmp.innerHTML = '<option value="">— Elegir crédito existente —</option>' +
+      activosSol.map(c => `<option value="${c.id}">${esDeEsteCliente(c) ? '★ ' : ''}${c.clienteNombre} — ${fmt(c.capital)} al ${c.tasa}% · vence ${c.dia}/${c.mes}</option>`).join('');
+    if (propios.length === 1) selAmp.value = propios[0].id;
+  }
+  const elModo = document.getElementById('rs-modo');
+  const elHint = document.getElementById('rs-modo-hint');
+  if (elModo) elModo.value = 'nuevo';
+  if (elHint) {
+    if (propios.length > 0) {
+      elHint.style.display = 'block';
+      elHint.textContent = `ℹ Este cliente ya tiene ${propios.length} crédito(s) activo(s). Si quiere fusionarlo, cambia arriba a "📈 Ampliar un crédito existente".`;
+    } else {
+      elHint.style.display = 'none';
+    }
+  }
+  toggleModoSolicitud();
   openModal('modal-revisar-sol');
+}
+
+function toggleModoSolicitud() {
+  const modo = document.getElementById('rs-modo')?.value || 'nuevo';
+  const esAmp = modo === 'ampliar';
+  const wAmp = document.getElementById('rs-ampliar-wrap');
+  const wNuevo = document.getElementById('rs-solo-nuevo-wrap');
+  const wDia = document.getElementById('rs-dia-wrap');
+  const lblCap = document.getElementById('rs-cap-label');
+  const btn = document.getElementById('rs-btn-confirmar');
+  if (wAmp) wAmp.style.display = esAmp ? 'block' : 'none';
+  if (wNuevo) wNuevo.style.display = esAmp ? 'none' : 'block';
+  if (wDia) wDia.style.display = esAmp ? 'none' : 'block';
+  if (lblCap) lblCap.textContent = esAmp ? 'Monto de la ampliación (USD)' : 'Capital a otorgar (USD)';
+  if (btn) btn.textContent = esAmp ? '📈 Aprobar y ampliar crédito' : '✓ Aprobar y crear crédito';
+  if (esAmp) alCambiarCredAmpliar();
+}
+
+function alCambiarCredAmpliar() {
+  const cid = document.getElementById('rs-cred-ampliar')?.value;
+  const cr = cid ? buscarCreditoReal(cid) : null;
+  if (cr) {
+    const elTasa = document.getElementById('rs-tasa');
+    if (elTasa && !elTasa.value) elTasa.value = cr.tasa;
+  }
+  actualizarPreviewSolAmpliar();
+}
+
+function _calcSolAmpliar() {
+  const cid = document.getElementById('rs-cred-ampliar')?.value;
+  const cr = cid ? buscarCreditoReal(cid) : null;
+  if (!cr) return null;
+  const monto = r2(Math.max(0, parseFloat(document.getElementById('rs-capital')?.value) || 0));
+  const tasa = parseFloat(document.getElementById('rs-tasa')?.value) || cr.tasa;
+  const { gastosAdmin, gastosModo } = leerGastosForm('rs');
+  const modoInt = document.getElementById('rs-amp-interes-modo')?.value || 'completo';
+  const fechaStr = document.getElementById('rs-fecha')?.value || new Date().toISOString().slice(0, 10);
+  const capAntes = r2(cr.capital);
+  const capNuevo = r2(capAntes + monto);
+  const entregado = r2(monto - (gastosModo === 'descontado' ? gastosAdmin : 0));
+  const pendAntes = interesPendienteCiclo(cr);
+  const tasaEfNueva = tasaEf(Object.assign({}, cr, { tasa }));
+  const intCompleto = Math.ceil(capNuevo * tasaEfNueva / 100);
+
+  let dia = cr.dia, mes = cr.mes, intProx = intCompleto, detalleInt = 'Mes completo sobre capital nuevo';
+  if (modoInt === 'prorrata') {
+    const fDes = new Date(fechaStr + 'T12:00:00');
+    const fVenc = fechaVencimientoCercana(cr.dia || 1, cr.mes || 1, fDes);
+    const diasRest = Math.max(1, Math.min(30, Math.round((fVenc - fDes) / 86400000)));
+    const intAmpProrrata = Math.ceil(monto * tasaEfNueva / 100 * (diasRest / 30));
+    intProx = Math.ceil(pendAntes + intAmpProrrata);
+    detalleInt = `Interés actual (${fmt(pendAntes)}) + ${diasRest} días de la ampliación (${fmt(intAmpProrrata)})`;
+  } else if (modoInt === 'mantener') {
+    intProx = pendAntes;
+    detalleInt = `Solo interés del capital anterior este mes; desde el próximo ciclo será ${fmt(intCompleto)}`;
+  } else if (modoInt === 'reiniciar') {
+    const f = new Date(fechaStr + 'T12:00:00');
+    dia = Math.min(f.getDate(), 30);
+    mes = f.getMonth() + 2; if (mes > 12) mes = 1;
+    detalleInt = `Nuevo ciclo desde ${fechaStr} (vence cada ${dia})`;
+  }
+  return { cr, monto, tasa, gastosAdmin, gastosModo, modoInt, fechaStr, capAntes, capNuevo, entregado, pendAntes, tasaEfNueva, intCompleto, intProx, dia, mes, detalleInt };
+}
+
+function actualizarPreviewSolAmpliar() {
+  const prev = document.getElementById('rs-amp-preview');
+  if (!prev) return;
+  if ((document.getElementById('rs-modo')?.value || 'nuevo') !== 'ampliar') { prev.innerHTML = ''; return; }
+  const a = _calcSolAmpliar();
+  if (!a) { prev.innerHTML = '<div style="color:var(--muted);font-size:11px">Selecciona el crédito existente para ver el cálculo.</div>'; return; }
+  const f = (l, v, c) => `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--border)"><span style="color:var(--muted)">${l}</span><span style="${c||''}">${v}</span></div>`;
+  prev.innerHTML = `<div style="margin-top:6px;padding:8px;background:var(--bg2);border-radius:6px">
+    ${f('Capital actual → nuevo', fmt(a.capAntes) + ' → <strong>' + fmt(a.capNuevo) + '</strong>', 'color:var(--green)')}
+    ${f('Monto a entregar', fmt(a.entregado), 'font-weight:600')}
+    ${f('Vencimiento', a.dia + ' de ' + meses[a.mes])}
+    ${f('Interés a cobrar ese día', fmt(a.intProx), 'color:var(--amber);font-weight:600')}
+    <div style="font-size:10px;color:var(--muted);margin-top:4px">${a.detalleInt}</div>
+  </div>`;
 }
 
 async function actualizarSolicitudEnSheetsConfirmado(idx, estado) {
@@ -3593,11 +3701,110 @@ async function actualizarSolicitudEnSheetsConfirmado(idx, estado) {
   if (!data || data.resultado !== 'ok') throw new Error('No se confirmó el cambio de estado de la solicitud: ' + JSON.stringify(data));
 }
 
+async function confirmarAprobacionComoAmpliacion(idx, nombre, cedula, correo) {
+  const a = _calcSolAmpliar();
+  if (!a) { alert('Selecciona el crédito existente que vas a ampliar.'); return; }
+  if (!(a.monto > 0)) { alert('Ingresa el monto de la ampliación.'); return; }
+  if (!(a.tasa > 0)) { alert('Ingresa la tasa mensual.'); return; }
+  if (a.entregado < 0) { alert('Los gastos administrativos no pueden ser mayores que la ampliación.'); return; }
+
+  const cr = a.cr;
+  const forma = (document.getElementById('rs-forma')||{}).value || 'efectivo_usd';
+  const requiereFirma = ((document.getElementById('rs-firma')||{}).value || 'si') === 'si';
+  const correoValido = correo && correo !== '—' && correo.includes('@');
+  const correoFinal = correoValido ? correo : (cr.correo || '');
+  if (requiereFirma && (!correoFinal || !correoFinal.includes('@'))) {
+    alert('Para enviar el nuevo contrato de firma necesitas un correo válido. Cambia "¿Enviar contrato para firma?" a No, o agrega el correo.');
+    return;
+  }
+
+  const notas = (document.getElementById('rs-notas')?.value || '').trim();
+  const venceTxt = a.dia + ' de ' + meses[a.mes];
+  if (!confirm(`Aprobar solicitud como AMPLIACIÓN de crédito\n\nCliente: ${cr.clienteNombre}\nCrédito: ${cr.id}\nCapital: ${fmt(a.capAntes)} → ${fmt(a.capNuevo)} (+${fmt(a.monto)})\nTasa: ${a.tasa}%\nInterés a cobrar el ${venceTxt}: ${fmt(a.intProx)}\n${requiereFirma ? 'Se enviará nuevo contrato de firma por ' + fmt(a.capNuevo) : 'Se enviará correo de confirmación de ampliación'}\n\n¿Confirmar?`)) return;
+
+  const yCubierto = a.pendAntes <= 0.5;
+  cr.tasa = a.tasa;
+  if (a.modoInt === 'reiniciar') {
+    cr.capital = r2(a.capNuevo + (a.pendAntes > 0.5 ? a.pendAntes : 0));
+    cr.dia = a.dia; cr.mes = a.mes;
+    cr.interesCicloActual = Math.ceil(cr.capital * tasaEf(cr) / 100);
+    cr.interesCubiertoCiclo = 0;
+  } else if (a.modoInt === 'completo') {
+    cr.capital = a.capNuevo;
+    const viejoX = Math.ceil(a.capAntes * tasaEf(cr) / 100);
+    const cub = yCubierto ? viejoX : Math.min(Number(cr.interesCubiertoCiclo) || 0, viejoX);
+    cr.interesCicloActual = Math.ceil(cr.capital * tasaEf(cr) / 100);
+    cr.interesCubiertoCiclo = Math.min(cub, cr.interesCicloActual);
+  } else {
+    // prorrata o mantener: fijar el interés exacto a cobrar en este ciclo (y en el siguiente será capitalNuevo * tasa)
+    cr.capital = a.capNuevo;
+    const frescoNuevo = Math.ceil(cr.capital * tasaEf(cr) / 100);
+    cr.interesCicloActual = frescoNuevo;
+    cr.interesCubiertoCiclo = Math.max(0, r2(frescoNuevo - a.intProx));
+  }
+  if (a.gastosModo === 'cobro' && a.gastosAdmin > 0) {
+    cr.gastosAdmin = r2(gastosPend(cr) + a.gastosAdmin);
+    cr.gastosCobrados = 0; cr.gastosModo = 'cobro';
+  }
+  if (cr.estado === 'standby') cr.estado = 'vigente';
+  if (correoFinal && !cr.correo) cr.correo = correoFinal;
+  const hoyTxt = new Date().toLocaleDateString('es-VE');
+  const notaAmp = `Ampliación +${fmt(a.monto)} (${hoyTxt})` + (notas ? ` · ${notas}` : '');
+  cr.nota = cr.nota ? (cr.nota + ' · ' + notaAmp) : notaAmp;
+  localStorage.setItem('gid-cartera', JSON.stringify(CARTERA));
+
+  const capFinal = cr.capital;
+  const interesProx = interesPendienteCiclo(cr);
+
+  await coEjecutar({
+    titulo: 'Ampliando crédito desde solicitud — ' + cr.clienteNombre,
+    pasos: [
+      'Guardando el ciclo de interés del crédito…',
+      'Sincronizando el crédito ampliado con Sheets…',
+      'Registrando la ampliación en la hoja Movimientos…',
+      'Marcando la solicitud como APROBADA (AMPLIACIÓN)…'
+    ],
+    fns: [
+      () => persistirCicloInteresConfirmado(cr),
+      () => sincronizarCarteraConfirmado(cr.id, { capital: capFinal, mes: cr.mes, estado: cr.estado }),
+      () => registrarMovimientoConfirmado({
+        creditoId: cr.id, cliente: cr.clienteNombre, cedula: cr.clienteCedula || cedula || '',
+        tipo: 'ampliacion', capitalAntes: a.capAntes, monto: a.monto, capitalDespues: capFinal,
+        gastosAdmin: a.gastosAdmin, gastosModo: a.gastosModo, montoEntregado: a.entregado,
+        tasa: a.tasa, interes: interesProx, vence: venceTxt,
+        motivo: notas || ('Ampliación desde solicitud (' + a.detalleInt + ')'),
+        correo: correoFinal, enviarCorreo: !requiereFirma && !!(correoFinal && correoFinal.includes('@'))
+      }),
+      () => actualizarSolicitudEnSheetsConfirmado(idx, 'APROBADA (AMPLIACIÓN)')
+    ],
+    msgExito: `Ampliación confirmada: capital ${fmt(capFinal)} en Sheets.`,
+    msgError: 'No se pudo confirmar la ampliación en Sheets. No la repitas — usa Reintentar.',
+    onExito: async () => {
+      if (SOLICITUDES_RAW[idx]) SOLICITUDES_RAW[idx][12] = 'APROBADA (AMPLIACIÓN)';
+      closeModal('modal-revisar-sol');
+      filtrarSolicitudesPendientes();
+      if (requiereFirma) {
+        await enviarContratoFirma({
+          creditoId: cr.id, nombre: cr.clienteNombre, cedula: cr.clienteCedula || cedula || '',
+          correo: correoFinal, capital: capFinal, tasa: cr.tasa, dia: cr.dia, forma,
+          colaborador: cr.colaborador || (cr.asignado ? 'victor' : '')
+        });
+      } else {
+        alert(`✓ Solicitud aprobada como ampliación.\nCapital nuevo: ${fmt(capFinal)}\nPróximo pago: ${fmt(interesProx)} el ${venceTxt}`);
+      }
+    }
+  });
+}
+
 async function confirmarAprobacion() {
   const idx    = parseInt(document.getElementById('rs-idx').value);
   const nombre = document.getElementById('rs-nombre').textContent;
   const cedula = document.getElementById('rs-cedula').textContent;
   const correo = document.getElementById('rs-correo').textContent;
+
+  if ((document.getElementById('rs-modo')?.value || 'nuevo') === 'ampliar') {
+    return confirmarAprobacionComoAmpliacion(idx, nombre, cedula, correo);
+  }
   const capital  = parseFloat(document.getElementById('rs-capital').value)||0;
   const tasa     = parseFloat(document.getElementById('rs-tasa').value)||0;
   const dia      = parseInt(document.getElementById('rs-dia').value)||0;
@@ -6673,24 +6880,50 @@ async function guardarCliente() {
       <div style="margin-top:8px;font-size:11px;color:var(--text2)" id="rs-mensaje"></div>
       <div style="margin-top:8px" id="rs-garantia-docs"></div>
     </div>
-    <hr style="border-color:var(--border);margin-bottom:16px">
-    <div style="font-size:11px;letter-spacing:1px;color:var(--green);text-transform:uppercase;margin-bottom:12px">Condiciones del crédito</div>
+    <hr style="border-color:var(--border);margin-bottom:14px">
+    <div class="fgroup" style="margin-bottom:12px">
+      <label class="flabel" style="color:var(--green)">¿Cómo aprobar esta solicitud?</label>
+      <select id="rs-modo" class="finput" onchange="toggleModoSolicitud()">
+        <option value="nuevo">🆕 Crear crédito nuevo</option>
+        <option value="ampliar">📈 Ampliar un crédito existente</option>
+      </select>
+      <div id="rs-modo-hint" style="font-size:11px;color:var(--amber);margin-top:4px;display:none"></div>
+    </div>
+
+    <div id="rs-ampliar-wrap" style="display:none;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:14px">
+      <div class="fgroup" style="margin-bottom:10px">
+        <label class="flabel">Crédito existente a ampliar</label>
+        <select id="rs-cred-ampliar" class="finput" onchange="alCambiarCredAmpliar()"></select>
+      </div>
+      <div class="fgroup" style="margin-bottom:8px">
+        <label class="flabel">Interés para este primer ciclo</label>
+        <select id="rs-amp-interes-modo" class="finput" onchange="actualizarPreviewSolAmpliar()">
+          <option value="completo">Mes completo sobre el capital nuevo (misma fecha de pago)</option>
+          <option value="prorrata">Prorrateo: interés actual + días restantes de la ampliación</option>
+          <option value="mantener">Solo interés del capital anterior este mes (total desde el próximo)</option>
+          <option value="reiniciar">Nuevo ciclo desde la fecha de entrega (cambia día de pago)</option>
+        </select>
+      </div>
+      <div id="rs-amp-preview" style="font-size:12px"></div>
+    </div>
+
+    <div style="font-size:11px;letter-spacing:1px;color:var(--green);text-transform:uppercase;margin-bottom:12px" id="rs-cond-titulo">Condiciones del crédito</div>
     <div class="frow">
       <div class="fgroup">
-        <label class="flabel">Capital a otorgar (USD)</label>
-        <input id="rs-capital" class="finput" type="number" placeholder="0.00">
+        <label class="flabel" id="rs-cap-label">Capital a otorgar (USD)</label>
+        <input id="rs-capital" class="finput" type="number" placeholder="0.00" oninput="actualizarPreviewSolAmpliar()">
       </div>
       <div class="fgroup">
         <label class="flabel">Tasa mensual (%)</label>
-        <input id="rs-tasa" class="finput" type="number" placeholder="13" step="0.1">
+        <input id="rs-tasa" class="finput" type="number" placeholder="13" step="0.1" oninput="actualizarPreviewSolAmpliar()">
       </div>
     </div>
     <div class="frow">
       <div class="fgroup">
         <label class="flabel">Fecha de desembolso</label>
-        <input id="rs-fecha" class="finput" type="date">
+        <input id="rs-fecha" class="finput" type="date" onchange="actualizarPreviewSolAmpliar()">
       </div>
-      <div class="fgroup">
+      <div class="fgroup" id="rs-dia-wrap">
         <label class="flabel">Día de pago mensual</label>
         <input id="rs-dia" class="finput" type="number" placeholder="1-31" min="1" max="31">
       </div>
@@ -6735,6 +6968,7 @@ async function guardarCliente() {
         <div style="font-size:10px;color:var(--muted);margin-top:4px">Orden de cobro: gastos → interés → capital. No generan interés.</div>
       </div>
     </div>
+    <div id="rs-solo-nuevo-wrap">
     <div class="frow">
       <div class="fgroup">
         <label class="flabel">¿Asignar a un colaborador?</label>
@@ -6762,9 +6996,10 @@ async function guardarCliente() {
         <div style="font-size:10px;color:var(--muted);margin-top:4px">Auto: 5% si capital > $1,000 · 3% si ≤ $1,000</div>
       </div>
     </div>
+    </div>
     <div class="factions">
       <button class="btn btn-o" onclick="closeModal('modal-revisar-sol')">Cancelar</button>
-      <button class="btn btn-g" onclick="confirmarAprobacion()">✓ Aprobar y crear crédito</button>
+      <button class="btn btn-g" id="rs-btn-confirmar" onclick="confirmarAprobacion()">✓ Aprobar y crear crédito</button>
     </div>
   </div>
 </div>
