@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v9.0 · 2026-12-08 · Aprobar solicitudes como ampliación de capital';
+const APP_VERSION = 'v9.3 · 2026-12-17 · Fix botón Confirmar pago manual (esSoloCapPM)';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -1751,63 +1751,86 @@ function buscarCreditoReal(cid) {
 }
 
 // ── DASHBOARD (ADMIN) ─────────────────────────────────────────────
+let _dashResumenMensual = [];
+let _dashMesColab = '';
+
 function renderDashboard() {
   const all = allCredits();
   const vigs = all.filter(c => c.estado==='vigente' && c.capital > 0);
   const totalCap = vigs.reduce((s,c)=>s+c.capital,0);
-  // NÚMEROS REALES: interés que de verdad falta cobrar en el ciclo de cada crédito
-  // (descuenta adelantos/abonos y usa la tasa vigente con promoción), no capital×tasa.
   const pendDe = c => interesPendienteCiclo(c);
-  const totalPend = vigs.reduce((s,c)=>s+pendDe(c),0);
   const totalSB  = all.filter(c=>c.estado==='standby').reduce((s,c)=>s+c.capital,0);
-  const promTasa = totalCap > 0 ? vigs.reduce((s,c)=>s+tasaEf(c)*c.capital,0)/totalCap : 0; // ponderada por capital
-  const promCap  = vigs.length ? totalCap/vigs.length : 0;
+  const promTasa = totalCap > 0 ? vigs.reduce((s,c)=>s+tasaEf(c)*c.capital,0)/totalCap : 0;
   const pctStandby = (totalCap+totalSB) > 0 ? (totalSB/(totalCap+totalSB))*100 : 0;
   const clientesUnicos = new Set(vigs.map(c=>c.clienteNombre)).size;
-  // Cada crédito tiene SU propio ciclo mensual (de su día de pago al mismo día del
-  // mes siguiente), no un ciclo por mes calendario. Para medir el MES se separa:
-  //  · vence este mes (o ya está atrasado) → es plata de este mes
-  //  · vence el mes que viene → ya pagó/renovó este mes; NO se suma a este mes
-  const hoyD = new Date(); const finMes = new Date(hoyD.getFullYear(), hoyD.getMonth()+1, 0, 23, 59, 59);
+
+  const hoyD = new Date();
+  const finMes = new Date(hoyD.getFullYear(), hoyD.getMonth()+1, 0, 23, 59, 59);
   const vence = c => fechaVencimientoCercana(c.dia || 1, c.mes || 1);
   const delMes = vigs.filter(c => vence(c) <= finMes);
-  const proxMes = vigs.filter(c => vence(c) > finMes);
   const pendMes = delMes.reduce((s,c)=>s+pendDe(c),0);
   const atrasados = delMes.filter(c => vence(c) < new Date(hoyD.getFullYear(), hoyD.getMonth(), hoyD.getDate()) && pendDe(c) > 0);
   const pendAtras = atrasados.reduce((s,c)=>s+pendDe(c),0);
-  const intProx = proxMes.reduce((s,c)=>s+pendDe(c),0);
-  const comPend = delMes.filter(c=>c.asignado).reduce((s,c)=>s+pendDe(c)*(c.comision/100),0);
-  const mesTxt = meses[hoyD.getMonth()+1], mesSig = meses[(hoyD.getMonth()+1)%12+1];
-  const gastosMes = all.filter(c => { const f = leerFechaGID(c.fechaDesembolso); const h = new Date();
-    return f && f.mes === h.getMonth()+1 && f.ano === h.getFullYear(); }).reduce((s,c)=>s+(Number(c.gastosAdmin)||0),0);
+  const mesTxt = meses[hoyD.getMonth()+1];
+  const mesKeyActual = `${hoyD.getFullYear()}-${String(hoyD.getMonth()+1).padStart(2,'0')}`;
+  _dashMesColab = mesKeyActual;
 
   setContent(`
-    <div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
-      <div class="kcard"><div class="klbl">Cartera activa</div><div class="kval">${fmt(totalCap)}</div><div class="ksub">${vigs.length} créditos vigentes</div></div>
-      <div class="kcard"><div class="klbl">Créditos activos</div><div class="kval">${vigs.length}</div><div class="ksub">${clientesUnicos} clientes · ${all.filter(c=>c.estado==='standby').length} en stand by · ${all.filter(c=>c.estado==='pendiente_firma').length} por firmar</div></div>
-      <div class="kcard"><div class="klbl">Interés cobrado (${mesTxt})</div><div class="kval" id="kd-cobrado" style="color:var(--green)">…</div><div class="ksub">Interés + mora de pagos aprobados este mes</div></div>
-      <div class="kcard amber"><div class="klbl">Falta cobrar (${mesTxt})</div><div class="kval">${fmt(pendMes)}</div><div class="ksub">${delMes.filter(c=>pendDe(c)>0).length} créditos vencen este mes${atrasados.length?` · <span style="color:var(--red)">${atrasados.length} atrasados: ${fmt(pendAtras)}</span>`:''}</div></div>
-      <div class="kcard"><div class="klbl">Ganancia neta real</div><div class="kval" id="kd-neta" style="color:var(--green)">…</div><div class="ksub" id="kd-neta-sub">Cobrado − comisiones (ya en caja)</div></div>
-      <div class="kcard blue"><div class="klbl">Comisiones (${mesTxt})</div><div class="kval" id="kd-com">…</div><div class="ksub" id="kd-com-sub">…</div></div>
+    <div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
+      <div class="kcard" style="cursor:pointer" onclick="abrirHistorialMensual()" title="Haz clic para ver el acumulado mes por mes">
+        <div class="klbl" style="display:flex;justify-content:space-between;align-items:center">
+          <span>💰 Ingresos (${mesTxt} ${hoyD.getFullYear()})</span>
+          <span style="font-size:10px;color:var(--green)">Ver historial ›</span>
+        </div>
+        <div class="kval" id="kd-cobrado" style="color:var(--green)">…</div>
+        <div class="ksub" id="kd-cobrado-sub">Calculando cobro del mes…</div>
+      </div>
+
+      <div class="kcard amber">
+        <div class="klbl">⏳ Por cobrar (${mesTxt})</div>
+        <div class="kval">${fmt(pendMes)}</div>
+        <div class="ksub">${delMes.filter(c=>pendDe(c)>0).length} créditos vencen este mes${atrasados.length?` · <span style="color:var(--red);font-weight:600">${atrasados.length} atrasados: ${fmt(pendAtras)}</span>`:' · Sin atrasos'}</div>
+      </div>
+
+      <div class="kcard">
+        <div class="klbl">🟢 Ganancia neta GID (${mesTxt})</div>
+        <div class="kval" id="kd-neta" style="color:var(--green)">…</div>
+        <div class="ksub" id="kd-neta-sub">Ingresos − asesores − referidos</div>
+      </div>
+
+      <div class="kcard">
+        <div class="klbl">💼 Cartera activa</div>
+        <div class="kval">${fmt(totalCap)}</div>
+        <div class="ksub">${vigs.length} créditos · ${clientesUnicos} clientes · Tasa prom. ${promTasa.toFixed(1)}%</div>
+      </div>
+
+      <div class="kcard red">
+        <div class="klbl">🔴 Capital en Stand by</div>
+        <div class="kval">${fmt(totalSB)}</div>
+        <div class="ksub">${pctStandby.toFixed(1)}% de la cartera · ${all.filter(c=>c.estado==='standby').length} crédito(s) sin interés</div>
+      </div>
+
+      <div class="kcard blue" style="cursor:pointer" onclick="abrirHistorialMensual()" title="Haz clic para ver comisiones por mes">
+        <div class="klbl" style="display:flex;justify-content:space-between;align-items:center">
+          <span>⚖️ Comisiones (${mesTxt})</span>
+          <span style="font-size:10px;color:var(--blue)">Detalle ›</span>
+        </div>
+        <div class="kval" id="kd-com">…</div>
+        <div class="ksub" id="kd-com-sub">Calculando por asesor…</div>
+      </div>
     </div>
-    <div class="kgrid" style="margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
-      <div class="kcard red"><div class="klbl">Stand by</div><div class="kval">${fmt(totalSB)}</div><div class="ksub">${pctStandby.toFixed(1)}% de la cartera · no genera interés</div></div>
-      <div class="kcard"><div class="klbl">Interés de ${mesSig}</div><div class="kval">${fmt(intProx)}</div><div class="ksub">${proxMes.length} créditos que ya renovaron · vencen en ${mesSig}</div></div>
-      <div class="kcard"><div class="klbl">Capital recuperado (mes)</div><div class="kval" id="kd-capital">…</div><div class="ksub">Abonos a capital aprobados</div></div>
-      <div class="kcard"><div class="klbl">Tasa promedio</div><div class="kval">${promTasa.toFixed(1)}%</div><div class="ksub">Ponderada por capital</div></div>
-      <div class="kcard"><div class="klbl">Capital promedio</div><div class="kval">${fmt(promCap)}</div><div class="ksub">${clientesUnicos} clientes activos</div></div>
-      ${gastosMes > 0 ? `<div class="kcard"><div class="klbl">Gastos admin. (mes)</div><div class="kval">${fmt(gastosMes)}</div><div class="ksub">De créditos desembolsados este mes</div></div>` : ''}
+
+    <div class="sh" style="margin-top:20px">
+      <div class="stitle">💼 Desempeño por asesor</div>
+      <select id="dash-colab-mes" class="finput" style="width:170px;padding:6px 10px;font-size:12px" onchange="_dashMesColab=this.value;renderTarjetasAsesores()"></select>
     </div>
-    <div class="cgrid">
-      <div class="ccard"><div class="ctitle">Ingresos por interés y mora (últimos 6 meses)</div><canvas id="chart-cobros" height="180"></canvas></div>
-      <div class="ccard"><div class="ctitle">Mes actual: interés cobrado vs por cobrar</div><canvas id="chart-meta" height="180"></canvas></div>
-    </div>
-    <div id="dash-colabs" style="margin-top:14px"></div>
-    <div class="cgrid">
-      <div class="ccard"><div class="ctitle">Crecimiento de la cartera (aprox., últimos 6 meses)</div><canvas id="chart-cartera" height="180"></canvas></div>
+    <div id="dash-colabs" style="margin-bottom:20px"><div class="loading">Cargando asesores…</div></div>
+
+    <div class="cgrid" style="grid-template-columns:1fr 1fr">
+      <div class="ccard"><div class="ctitle">Ingresos reales por mes natural (últimos 6 meses)</div><canvas id="chart-cobros" height="180"></canvas></div>
       <div class="ccard"><div class="ctitle">Capital prestado vs recuperado por mes</div><canvas id="chart-flujo" height="180"></canvas></div>
     </div>
-    <div id="dash-insights"></div>
+
     <div class="sh"><div class="stitle">Próximos vencimientos</div></div>
     <div class="tw"><table>
       <thead><tr><th>Cliente</th><th>Capital</th><th>Tasa</th><th>Interés pendiente</th><th>Vence</th><th>Colab.</th><th>Estado</th></tr></thead>
@@ -1815,108 +1838,15 @@ function renderDashboard() {
         <tr><td><strong style="color:var(--text)">${c.clienteNombre}</strong></td>
         <td>${fmt(c.capital)}</td><td>${tasaLabel(c)}</td><td>${pe > 0 ? fmt(pe) : '<span style="color:var(--green)">✓ Adelantado</span>'}</td>
         <td>${c.dia} ${meses[c.mes]}</td>
-        <td>${c.asignado?`<span class="badge bb">${c.comision}%</span>`:'—'}</td>
+        <td>${c.asignado?`<span class="badge bb">${nombreColab(c.colaborador||'victor').split(' ')[0]} ${c.comision}%</span>`:'—'}</td>
         <td>${badge(c.estado,c)}</td></tr>`; }).join('')}
       </tbody>
     </table></div>
   `);
 
-  dibujarChartsCobros({ totalPend: pendMes, comPend, vigs });
+  cargarDatosDashboard({ pendMes, vigs, all });
 }
 
-
-// ══════════════════════════════════════════════════════════════════════════
-// INTELIGENCIA DEL NEGOCIO — ganancia por colaborador, crecimiento de cartera y
-// alertas para decidir (concentración, stand by, tasas bajas, atrasos).
-// ══════════════════════════════════════════════════════════════════════════
-function renderInteligenciaNegocio(pagos, mesesData, comPorCred) {
-  const all = allCredits();
-  const vigs = all.filter(c => c.estado === 'vigente' && c.capital > 0);
-  const cartera = vigs.reduce((s,c)=>s+c.capital,0);
-  const intC = c => Math.ceil(c.capital * tasaEf(c) / 100);
-  const act = mesesData[mesesData.length-1];
-  const clave = (p) => [String(p[0]).trim(), String(p[2]).trim(), String(p[4]).trim()].join('|');
-  const credPorId = {}; all.forEach(c => credPorId[c.id] = c);
-
-  // ── 1) Colaboradores: lo que GANAN y lo que dejan a GID ──
-  const colabs = Object.keys(COLABORADORES || {});
-  const porCol = {};
-  colabs.forEach(k => porCol[k] = { creditos: 0, cartera: 0, intCiclo: 0, comCiclo: 0, comMes: 0, intMes: 0, hist: mesesData.map(()=>0) });
-  vigs.forEach(c => { if (!c.asignado) return; const k = c.colaborador || 'victor'; const o = porCol[k]; if (!o) return;
-    o.creditos++; o.cartera += c.capital; o.intCiclo += intC(c); o.comCiclo += intC(c) * (c.comision||0) / 100; });
-  const vistos = new Set();
-  pagos.forEach(p => {
-    if (String(p[11]||'').toUpperCase().indexOf('APROB') === -1) return;
-    if (vistos.has(clave(p))) return; vistos.add(clave(p));
-    const c = credPorId[String(p[12]||'')]; if (!c || !c.asignado) return;
-    const k = c.colaborador || 'victor'; const o = porCol[k]; if (!o) return;
-    const f = leerFechaGID(p[17] || p[0]); if (!f) return;
-    const i = mesesData.findIndex(m => m.mes === f.mes && m.ano === f.ano); if (i < 0) return;
-    const d = desglosePago(p); const com = d.interes * (c.comision||0) / 100;
-    o.hist[i] += com;
-    if (i === mesesData.length-1) { o.comMes += com; o.intMes += d.interes; }
-  });
-  const fila = (l, v, st) => `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px"><span style="color:var(--muted)">${l}</span><span style="${st||''}">${v}</span></div>`;
-  document.getElementById('dash-colabs').innerHTML = `<div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">` +
-    colabs.filter(k => porCol[k].creditos > 0 || porCol[k].comMes > 0).map(k => { const o = porCol[k]; return `
-    <div class="kcard blue"><div class="klbl">💼 ${nombreColab(k)}</div>
-      <div style="display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap">
-        <div><div class="kval">${fmt(o.comMes)}</div><div class="ksub">Ganó este mes</div></div>
-        <div><div class="kval">${o.creditos}</div><div class="ksub">Créditos activos</div></div>
-      </div>
-      <div style="height:8px"></div>
-      ${fila('Cartera que maneja', fmt(o.cartera) + ' (' + (cartera? (o.cartera/cartera*100).toFixed(0):0) + '% del total)')}
-      ${fila('Si todos pagan su ciclo, gana', fmt(o.comCiclo))}
-      ${fila('Interés que generan sus créditos', fmt(o.intCiclo))}
-      ${fila('Le queda a GID de sus créditos', fmt(o.intCiclo - o.comCiclo), 'color:var(--green)')}
-      ${fila('Comisión prom. 3 meses', fmt(o.hist.slice(-3).reduce((a,b)=>a+b,0)/3))}
-    </div>`; }).join('') + `</div>`;
-
-  // ── 2) Crecimiento: desembolsos por mes vs capital recuperado, y cartera
-  // reconstruida hacia atrás desde la de hoy (aprox.: no incluye mora capitalizada). ──
-  const desemb = mesesData.map(()=>0);
-  all.forEach(c => { const f = leerFechaGID(c.fechaDesembolso || c.fechaCreacion); if (!f) return;
-    const i = mesesData.findIndex(m => m.mes === f.mes && m.ano === f.ano); if (i >= 0 && c.estado !== 'pendiente_firma') desemb[i] += Number(c.capitalInicial || c.capital) || 0; });
-  const recup = mesesData.map(m => m.capital);
-  const carteraFin = mesesData.map(()=>0); carteraFin[carteraFin.length-1] = cartera + all.filter(c=>c.estado==='standby').reduce((s,c)=>s+c.capital,0);
-  for (let i = carteraFin.length-2; i >= 0; i--) carteraFin[i] = Math.max(0, carteraFin[i+1] - desemb[i+1] + recup[i+1]);
-  const crec = carteraFin.length > 1 && carteraFin[carteraFin.length-2] > 0 ? (carteraFin[carteraFin.length-1]/carteraFin[carteraFin.length-2]-1)*100 : 0;
-  const labels = mesesData.map(m=>m.label);
-  const opts = { plugins:{legend:{display:true,labels:{color:'#9cb89c',font:{size:11}}}}, scales:{ x:{ticks:{color:'#6b8f6b'},grid:{color:'#1e3a1e'}}, y:{ticks:{color:'#6b8f6b',callback:v=>'$'+Number(v).toFixed(0)},grid:{color:'#1e3a1e'}} } };
-  const e1 = document.getElementById('chart-cartera');
-  if (e1) new Chart(e1.getContext('2d'), { type:'line', data:{ labels, datasets:[{ label:'Cartera (vigente + stand by)', data:carteraFin.map(r2), borderColor:'#2fe6a6', backgroundColor:'#2fe6a622', fill:true, tension:.3 }] }, options: opts });
-  const e2 = document.getElementById('chart-flujo');
-  if (e2) new Chart(e2.getContext('2d'), { type:'bar', data:{ labels, datasets:[
-    { label:'Prestado', data:desemb.map(r2), backgroundColor:'#fbbf2455', borderColor:'#fbbf24', borderWidth:1 },
-    { label:'Recuperado', data:recup.map(r2), backgroundColor:'#60a5fa44', borderColor:'#60a5fa', borderWidth:1 }] }, options: opts });
-
-  // ── 3) Alertas y lectura del negocio ──
-  const al = [];
-  const porCliente = {};
-  vigs.forEach(c => { const k = String(c.clienteCedula||c.clienteNombre).replace(/[^0-9a-z]/gi,'').toLowerCase(); (porCliente[k] = porCliente[k] || { n: c.clienteNombre, cap: 0 }).cap += c.capital; });
-  const top = Object.values(porCliente).sort((a,b)=>b.cap-a.cap);
-  const top1 = top[0], top3 = top.slice(0,3).reduce((s,x)=>s+x.cap,0);
-  if (top1 && cartera && top1.cap/cartera > .2) al.push(['red', `Concentración: <strong>${top1.n}</strong> tiene ${fmt(top1.cap)} = <strong>${(top1.cap/cartera*100).toFixed(0)}%</strong> de la cartera. Los 3 mayores clientes suman ${(top3/cartera*100).toFixed(0)}%. Si uno falla, golpea fuerte la caja: evita seguir ampliándole sin garantía.`]);
-  const sb = all.filter(c=>c.estado==='standby' && c.capital>0);
-  if (sb.length) al.push(['amber', `Stand by: <strong>${fmt(sb.reduce((s,c)=>s+c.capital,0))}</strong> parados sin generar interés (${sb.map(c=>c.clienteNombre.split(' ').slice(0,2).join(' ')+' '+fmt(c.capital)).join(', ')}). A la tasa promedio eso son ~${fmt(sb.reduce((s,c)=>s+c.capital,0)*0.13)} al mes que no entran.`]);
-  const bajas = vigs.filter(c => tasaEf(c) < 12); const capBajas = bajas.reduce((s,c)=>s+c.capital,0);
-  if (cartera && capBajas/cartera > .3) al.push(['amber', `Tasas bajas: <strong>${(capBajas/cartera*100).toFixed(0)}%</strong> de la cartera (${fmt(capBajas)}) está por debajo del 12%. Subir 1 punto en esos créditos al renovar = +${fmt(capBajas*0.01)}/mes.`]);
-  const hoy0 = new Date(); hoy0.setHours(0,0,0,0);
-  const atr = vigs.filter(c => { const v = fechaVencimientoCercana(c.dia||1, c.mes||1); return v < hoy0 && interesPendienteCiclo(c) > 0; });
-  if (atr.length) al.push(['red', `Atrasados: ${atr.map(c=>`<strong>${c.clienteNombre.split(' ').slice(0,2).join(' ')}</strong> (${c.dia}/${c.mes}, ${fmt(interesPendienteCiclo(c))})`).join(', ')}. Si pasan de 3 días sin capitalizarse, revisa que el proceso diario esté instalado.`]);
-  const sem = vigs.filter(c => { const v = fechaVencimientoCercana(c.dia||1, c.mes||1); const d = (v-hoy0)/864e5; return d >= 0 && d <= 7 && interesPendienteCiclo(c) > 0; });
-  if (sem.length) al.push(['blue', `Próximos 7 días vencen <strong>${sem.length}</strong> créditos por <strong>${fmt(sem.reduce((s,c)=>s+interesPendienteCiclo(c),0))}</strong> de interés.`]);
-  const rendReal = cartera ? act.ingreso / cartera * 100 : 0;
-  const rendTeo = cartera ? vigs.reduce((s,c)=>s+intC(c),0) / cartera * 100 : 0;
-  al.push(['green', `Rendimiento: la cartera debería producir <strong>${rendTeo.toFixed(1)}%</strong> al mes; este mes van cobrados <strong>${rendReal.toFixed(1)}%</strong> (${fmt(act.ingreso)}). Crecimiento de la cartera vs mes anterior: <strong>${crec>=0?'+':''}${crec.toFixed(1)}%</strong>.`]);
-  const colr = { red:'var(--red)', amber:'var(--amber)', blue:'var(--blue)', green:'var(--green)' };
-  document.getElementById('dash-insights').innerHTML = `<div class="sh" style="margin-top:16px"><div class="stitle">🧠 Lectura del negocio</div></div>` +
-    al.map(([c,t]) => `<div style="border-left:3px solid ${colr[c]};background:var(--bg2,rgba(255,255,255,.02));padding:10px 12px;border-radius:6px;margin-bottom:8px;font-size:13px;line-height:1.5">${t}</div>`).join('');
-}
-
-// Desglose REAL de un pago aprobado: cuánto fue interés, mora y capital.
-// Usa las columnas del motor (O=interés, P=mora, N/Q=capital antes/después).
-// Pagos viejos sin desglose: capital = antes−después; lo demás = ingreso.
 function desglosePago(p) {
   const monto = montoUSDDeTexto(p[4]);
   const num = v => { const n = parseFloat(String(v===undefined?'':v).replace(/[^0-9.\-]/g,'')); return Number.isFinite(n) ? n : null; };
@@ -1928,92 +1858,280 @@ function desglosePago(p) {
   return { monto, interes, mora, capital };
 }
 
-// ── GRÁFICAS DE COBROS REALES ─────────────────────────────────────
-// Lee fecha de una celda de Sheets: puede venir "dd/MM/yyyy HH:mm:ss" o en formato ISO
-// (si Sheets la auto-convirtió a Date antes de la corrección del apóstrofe)
 function leerFechaGID(raw) {
-  const s = String(raw||'');
+  const s = String(raw||'').replace(/^'/, '');
   const parte1 = s.split(' ')[0];
   if (parte1.includes('/')) {
     const p = parte1.split('/');
-    if (p.length === 3) return { dia: parseInt(p[0]), mes: parseInt(p[1]), ano: parseInt(p[2]) };
+    if (p.length === 3) return { dia: parseInt(p[0],10), mes: parseInt(p[1],10), ano: parseInt(p[2],10) };
   }
-  // Fallback: ISO u otro formato reconocible por Date()
   const d = new Date(s);
   if (!isNaN(d.getTime())) return { dia: d.getDate(), mes: d.getMonth()+1, ano: d.getFullYear() };
   return null;
 }
 
-async function dibujarChartsCobros(ctx) {
-  ctx = ctx || { totalPend: 0, comPend: 0, vigs: [] };
-  let pagos = _historialPagos;
-  if (!pagos || !pagos.length) {
-    try {
-      const resp = await fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Pagos');
-      const data = await resp.json();
-      pagos = data.rows || [];
-      _historialPagos = pagos;
-    } catch(e) { pagos = []; }
-  }
+async function cargarDatosDashboard(ctx) {
+  const [rPagos, rRep, rRef] = await Promise.all([
+    (_historialPagos && _historialPagos.length)
+      ? Promise.resolve({ rows: _historialPagos })
+      : fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Pagos').then(r=>r.json()).catch(()=>({rows:[]})),
+    fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Reportes').then(r=>r.json()).catch(()=>({rows:[]})),
+    fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Referidos').then(r=>r.json()).catch(()=>({rows:[]}))
+  ]);
+
+  const pagos = rPagos.rows || [];
+  if (pagos.length) _historialPagos = pagos;
+  const reportes = rRep.rows || [];
+  const referidos = rRef.rows || [];
+
   const hoy = new Date();
-  const mesesData = [];
+  const mesAct = hoy.getMonth() + 1;
+  const anoAct = hoy.getFullYear();
+  const keyAct = `${anoAct}-${String(mesAct).padStart(2,'0')}`;
+
+  const credPorId = {};
+  (ctx.all || allCredits()).forEach(c => { credPorId[c.id] = c; });
+
+  // Mapa de meses naturales
+  const mapaMeses = {};
+  const asegurarMes = (ano, mes) => {
+    const key = `${ano}-${String(mes).padStart(2,'0')}`;
+    if (!mapaMeses[key]) {
+      mapaMeses[key] = {
+        key, ano, mes,
+        label: `${meses[mes]} ${ano}`,
+        shortLabel: `${meses[mes].substring(0,3)} ${String(ano).substring(2)}`,
+        debito: null, // lo que debió cobrarse
+        interes: 0, mora: 0, ingreso: 0, capital: 0, pagosCount: 0,
+        comPorAsesor: { victor: 0, johnny: 0 },
+        comTotalAsesores: 0,
+        referidos: 0,
+        prestado: 0
+      };
+    }
+    return mapaMeses[key];
+  };
+
+  // Asegurar últimos 6 meses aunque no tengan movimiento
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(hoy.getFullYear(), hoy.getMonth() - i, 1);
-    mesesData.push({ mes: d.getMonth()+1, ano: d.getFullYear(),
-      label: meses[d.getMonth()+1].substring(0,3) + ' ' + String(d.getFullYear()).substring(2), ingreso: 0, capital: 0 });
+    const d = new Date(anoAct, mesAct - 1 - i, 1);
+    asegurarMes(d.getFullYear(), d.getMonth() + 1);
   }
-  const comPorCred = {};
-  allCredits().forEach(c => { if (c.asignado) comPorCred[c.id] = (Number(c.comision)||0)/100; });
-  let comCobrada = 0;
-  const vistos = new Set(); // evita contar dos veces un pago aprobado duplicado
+
+  // 1) Cargar "Debió cobrarse" histórico desde hoja Reportes (col 0 = MM/yyyy, col 2 = Interes esperado)
+  reportes.forEach(r => {
+    const mStr = String(r[0] || '').trim();
+    const parts = mStr.split('/');
+    if (parts.length === 2) {
+      const m = parseInt(parts[0], 10), a = parseInt(parts[1], 10);
+      if (m >= 1 && m <= 12 && a >= 2020) {
+        const slot = asegurarMes(a, m);
+        const esp = parseFloat(r[2]);
+        if (Number.isFinite(esp) && esp > 0) slot.debito = r2(esp);
+      }
+    }
+  });
+
+  // 2) Procesar pagos aprobados
+  const vistos = new Set();
   pagos.forEach(p => {
     if (String(p[11]||'').toUpperCase().indexOf('APROB') === -1) return;
     const clave = [String(p[0]).trim(), String(p[2]).trim(), String(p[4]).trim()].join('|');
-    if (vistos.has(clave)) return; vistos.add(clave);
+    if (vistos.has(clave)) return;
+    vistos.add(clave);
     const f = leerFechaGID(p[17] || p[0]);
-    if (!f) return;
-    const slot = mesesData.find(m => m.mes === f.mes && m.ano === f.ano);
-    if (!slot) return;
+    if (!f || !(f.mes >= 1 && f.mes <= 12)) return;
+    const slot = asegurarMes(f.ano, f.mes);
     const dsg = desglosePago(p);
-    slot.ingreso += dsg.interes + dsg.mora;
-    slot.capital += dsg.capital;
-    if (slot === mesesData[mesesData.length-1] && comPorCred[String(p[12]||'')]) comCobrada += dsg.interes * comPorCred[String(p[12])];
-  });
-  const act = mesesData[mesesData.length-1];
-  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  set('kd-cobrado', fmt(act.ingreso));
-  set('kd-capital', fmt(act.capital));
-  set('kd-com', fmt(comCobrada));
-  set('kd-com-sub', `Sobre lo cobrado · + ${fmt(ctx.comPend)} si se cobra lo que falta`);
-  set('kd-neta', fmt(act.ingreso - comCobrada));
-  set('kd-neta-sub', `Cobrado − comisiones · Si cobras lo que falta: ${fmt(act.ingreso + ctx.totalPend - comCobrada - ctx.comPend)}`);
+    slot.interes = r2(slot.interes + dsg.interes);
+    slot.mora = r2(slot.mora + dsg.mora);
+    slot.ingreso = r2(slot.ingreso + dsg.interes + dsg.mora);
+    slot.capital = r2(slot.capital + dsg.capital);
+    slot.pagosCount++;
 
-  try { renderInteligenciaNegocio(pagos, mesesData, comPorCred); } catch (eI) { console.warn('inteligencia:', eI); }
+    const c = credPorId[String(p[12]||'')];
+    if (c && c.asignado && c.comision > 0) {
+      const k = c.colaborador || 'victor';
+      const com = r2(dsg.interes * c.comision / 100);
+      slot.comPorAsesor[k] = r2((slot.comPorAsesor[k] || 0) + com);
+      slot.comTotalAsesores = r2(slot.comTotalAsesores + com);
+    }
+  });
+
+  // 3) Procesar comisiones de referidos por mes
+  referidos.forEach(r => {
+    const f = leerFechaGID(r[0]);
+    if (!f || !(f.mes >= 1 && f.mes <= 12)) return;
+    const slot = asegurarMes(f.ano, f.mes);
+    const com = parseFloat(r[6]) || 0;
+    slot.referidos = r2(slot.referidos + com);
+  });
+
+  // 4) Capital prestado por mes (para gráfica de flujo)
+  (ctx.all || allCredits()).forEach(c => {
+    if (c.estado === 'pendiente_firma') return;
+    const f = leerFechaGID(c.fechaDesembolso || c.fechaCreacion);
+    if (!f || !(f.mes >= 1 && f.mes <= 12)) return;
+    const slot = asegurarMes(f.ano, f.mes);
+    slot.prestado = r2(slot.prestado + (Number(c.capitalInicial || c.capital) || 0));
+  });
+
+  // 5) En el mes actual, "Debió cobrarse" = Interés ya cobrado este mes + Interés pendiente por cobrar este mes
+  const actual = asegurarMes(anoAct, mesAct);
+  actual.debito = r2(actual.interes + (ctx.pendMes || 0));
+
+  const listaOrdenada = Object.values(mapaMeses).sort((a, b) => b.key.localeCompare(a.key));
+  _dashResumenMensual = listaOrdenada;
+
+  // Actualizar las 6 fichas del Dashboard
+  const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+  const pctCobro = actual.debito > 0 ? Math.min(999, (actual.ingreso / actual.debito) * 100) : 0;
+  const totalComMes = r2(actual.comTotalAsesores + actual.referidos);
+  const netaMes = r2(actual.ingreso - totalComMes);
+
+  set('kd-cobrado', fmt(actual.ingreso));
+  set('kd-cobrado-sub', `Meta del mes: <strong>${fmt(actual.debito)}</strong> · <span style="color:${pctCobro>=80?'var(--green)':'var(--amber)'}">${pctCobro.toFixed(0)}% cobrado</span>`);
+  set('kd-neta', fmt(netaMes));
+  set('kd-neta-sub', `Cobrado ${fmt(actual.ingreso)} − Comisiones ${fmt(totalComMes)}`);
+  set('kd-com', fmt(totalComMes));
+  const desgloseCom = [
+    `Victor: <strong>${fmt(actual.comPorAsesor.victor || 0)}</strong>`,
+    `Johnny: <strong>${fmt(actual.comPorAsesor.johnny || 0)}</strong>`,
+    actual.referidos > 0 ? `Ref: <strong>${fmt(actual.referidos)}</strong>` : ''
+  ].filter(Boolean).join(' · ');
+  set('kd-com-sub', desgloseCom || 'Sin comisiones este mes');
+
+  // Poblar selector de mes de asesores (últimos 6 meses)
+  const selCol = document.getElementById('dash-colab-mes');
+  if (selCol) {
+    selCol.innerHTML = listaOrdenada.slice(0, 6).map(m =>
+      `<option value="${m.key}" ${m.key===_dashMesColab?'selected':''}>${m.label}</option>`
+    ).join('');
+  }
+  renderTarjetasAsesores();
+
+  // Gráficas (últimos 6 meses en orden cronológico)
+  const ult6 = listaOrdenada.slice(0, 6).reverse();
+  const labels6 = ult6.map(m => m.shortLabel);
+  const optsChart = {
+    plugins:{legend:{display:true,labels:{color:'#9cb89c',font:{size:11}}}},
+    scales:{
+      x:{ticks:{color:'#6b8f6b',font:{size:11}},grid:{color:'#1e3a1e'}},
+      y:{ticks:{color:'#6b8f6b',font:{size:11},callback:v=>'$'+Number(v).toFixed(0)},grid:{color:'#1e3a1e'}}
+    }
+  };
   const elCobros = document.getElementById('chart-cobros');
   if (elCobros) {
-    new Chart(elCobros.getContext('2d'),{
+    new Chart(elCobros.getContext('2d'), {
       type:'bar',
-      data:{labels:mesesData.map(m=>m.label),datasets:[
-        {label:'Interés + mora',data:mesesData.map(m=>r2(m.ingreso)),backgroundColor:'#2fe6a655',borderColor:'#2fe6a6',borderWidth:1,borderRadius:4},
-        {label:'Capital recuperado',data:mesesData.map(m=>r2(m.capital)),backgroundColor:'#60a5fa33',borderColor:'#60a5fa',borderWidth:1,borderRadius:4}]},
-      options:{plugins:{legend:{display:true,labels:{color:'#9cb89c',font:{size:11}}}},scales:{
-        x:{ticks:{color:'#6b8f6b',font:{size:11}},grid:{color:'#1e3a1e'}},
-        y:{ticks:{color:'#6b8f6b',font:{size:11},callback:v=>'$'+v.toFixed(0)},grid:{color:'#1e3a1e'}}
-      }}
+      data:{ labels: labels6, datasets:[
+        { label:'Interés cobrado', data: ult6.map(m=>r2(m.interes)), backgroundColor:'#2fe6a666', borderColor:'#2fe6a6', borderWidth:1, borderRadius:4 },
+        { label:'Mora cobrada', data: ult6.map(m=>r2(m.mora)), backgroundColor:'#fbbf2466', borderColor:'#fbbf24', borderWidth:1, borderRadius:4 }
+      ]},
+      options: optsChart
     });
   }
-  const elMeta = document.getElementById('chart-meta');
-  if (elMeta) {
-    new Chart(elMeta.getContext('2d'),{
+  const elFlujo = document.getElementById('chart-flujo');
+  if (elFlujo) {
+    new Chart(elFlujo.getContext('2d'), {
       type:'bar',
-      data:{labels:['Cobrado','Por cobrar'],datasets:[{data:[r2(act.ingreso), r2(ctx.totalPend)],
-      backgroundColor:['#2fe6a655','#fbbf2433'],borderColor:['#2fe6a6','#fbbf24'],borderWidth:1,borderRadius:4}]},
-      options:{indexAxis:'y',plugins:{legend:{display:false}},scales:{
-        x:{ticks:{color:'#6b8f6b',font:{size:11},callback:v=>'$'+v.toFixed(0)},grid:{color:'#1e3a1e'}},
-        y:{ticks:{color:'#9cb89c',font:{size:12}},grid:{display:false}}
-      }}
+      data:{ labels: labels6, datasets:[
+        { label:'Capital prestado', data: ult6.map(m=>r2(m.prestado)), backgroundColor:'#fbbf2455', borderColor:'#fbbf24', borderWidth:1, borderRadius:4 },
+        { label:'Capital recuperado', data: ult6.map(m=>r2(m.capital)), backgroundColor:'#60a5fa44', borderColor:'#60a5fa', borderWidth:1, borderRadius:4 }
+      ]},
+      options: optsChart
     });
   }
+}
+
+function renderTarjetasAsesores() {
+  const cont = document.getElementById('dash-colabs');
+  if (!cont) return;
+  const vigs = allCredits().filter(c => c.estado === 'vigente' && c.capital > 0);
+  const carteraTotal = vigs.reduce((s,c)=>s+c.capital, 0);
+  const slot = _dashResumenMensual.find(m => m.key === _dashMesColab) || _dashResumenMensual[0];
+  const colabs = Object.keys(COLABORADORES || {});
+  const intC = c => Math.ceil(c.capital * tasaEf(c) / 100);
+  const fila = (l, v, st) => `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px"><span style="color:var(--muted)">${l}</span><span style="${st||''}">${v}</span></div>`;
+
+  cont.innerHTML = `<div class="kgrid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">` +
+    colabs.map(k => {
+      const suyos = vigs.filter(c => c.asignado && (c.colaborador || 'victor') === k);
+      const capSuyo = suyos.reduce((s,c)=>s+c.capital, 0);
+      const intCiclo = suyos.reduce((s,c)=>s+intC(c), 0);
+      const comCiclo = suyos.reduce((s,c)=>s+intC(c)*(c.comision||0)/100, 0);
+      const ganadoMes = slot ? (slot.comPorAsesor[k] || 0) : 0;
+      return `<div class="kcard blue">
+        <div class="klbl">💼 ${nombreColab(k)}</div>
+        <div style="display:flex;gap:20px;align-items:flex-end;flex-wrap:wrap;margin-bottom:8px">
+          <div><div class="kval">${fmt(ganadoMes)}</div><div class="ksub">Ganó en ${slot ? slot.label : 'el mes'}</div></div>
+          <div><div class="kval">${suyos.length}</div><div class="ksub">Créditos activos</div></div>
+        </div>
+        ${fila('Cartera asignada', fmt(capSuyo) + ' (' + (carteraTotal ? (capSuyo/carteraTotal*100).toFixed(0) : 0) + '%)')}
+        ${fila('Comisión potencial del ciclo', fmt(comCiclo))}
+        ${fila('Interés que generan sus créditos', fmt(intCiclo))}
+        ${fila('Margen neto para GID', fmt(intCiclo - comCiclo), 'color:var(--green);font-weight:600')}
+      </div>`;
+    }).join('') + `</div>`;
+}
+
+function abrirHistorialMensual() {
+  const cont = document.getElementById('hm-tabla');
+  if (!cont) return;
+  const rows = _dashResumenMensual || [];
+  if (!rows.length) {
+    cont.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted)">Sin datos mensuales todavía.</div>';
+    openModal('modal-historial-mensual');
+    return;
+  }
+
+  let totDebito = 0, totIngreso = 0, totVictor = 0, totJohnny = 0, totRef = 0, totNeto = 0, totCap = 0;
+  const filasHtml = rows.map(m => {
+    const vic = m.comPorAsesor.victor || 0;
+    const jho = m.comPorAsesor.johnny || 0;
+    const neto = r2(m.ingreso - vic - jho - m.referidos);
+    const pct = (m.debito && m.debito > 0) ? ((m.ingreso / m.debito) * 100) : null;
+    if (m.debito) totDebito += m.debito;
+    totIngreso += m.ingreso; totVictor += vic; totJohnny += jho; totRef += m.referidos; totNeto += neto; totCap += m.capital;
+    return `<tr>
+      <td style="white-space:nowrap"><strong>${m.label}</strong><div style="font-size:10px;color:var(--muted)">${m.pagosCount} pago(s)</div></td>
+      <td style="text-align:right">${m.debito !== null ? fmt(m.debito) : '<span style="color:var(--muted)" title="Sin cierre guardado en Reportes">—</span>'}</td>
+      <td style="text-align:right;color:var(--green);font-weight:600">${fmt(m.ingreso)}<div style="font-size:10px;color:var(--muted)">Int ${fmt(m.interes)}${m.mora>0?' · Mora '+fmt(m.mora):''}</div></td>
+      <td style="text-align:center">${pct !== null ? `<span class="badge ${pct>=85?'bg':pct>=60?'ba':'br'}">${pct.toFixed(0)}%</span>` : '—'}</td>
+      <td style="text-align:right;color:var(--blue)">${fmt(vic)}</td>
+      <td style="text-align:right;color:var(--blue)">${fmt(jho)}</td>
+      <td style="text-align:right;color:var(--amber)">${m.referidos>0?fmt(m.referidos):'—'}</td>
+      <td style="text-align:right;color:var(--green);font-weight:700">${fmt(neto)}</td>
+      <td style="text-align:right;color:var(--muted)">${fmt(m.capital)}</td>
+    </tr>`;
+  }).join('');
+
+  cont.innerHTML = `<div style="overflow-x:auto"><table>
+    <thead><tr>
+      <th>Mes natural</th>
+      <th style="text-align:right">Debió cobrarse</th>
+      <th style="text-align:right">Se cobró</th>
+      <th style="text-align:center">%</th>
+      <th style="text-align:right">Victor</th>
+      <th style="text-align:right">Johnny</th>
+      <th style="text-align:right">Ref.</th>
+      <th style="text-align:right">Neto GID</th>
+      <th style="text-align:right">Cap. recup.</th>
+    </tr></thead>
+    <tbody>${filasHtml}</tbody>
+    <tfoot><tr style="border-top:2px solid var(--border);font-weight:700">
+      <td>ACUMULADO</td>
+      <td style="text-align:right">${totDebito>0?fmt(totDebito):'—'}</td>
+      <td style="text-align:right;color:var(--green)">${fmt(totIngreso)}</td>
+      <td></td>
+      <td style="text-align:right;color:var(--blue)">${fmt(totVictor)}</td>
+      <td style="text-align:right;color:var(--blue)">${fmt(totJohnny)}</td>
+      <td style="text-align:right;color:var(--amber)">${fmt(totRef)}</td>
+      <td style="text-align:right;color:var(--green)">${fmt(totNeto)}</td>
+      <td style="text-align:right;color:var(--muted)">${fmt(totCap)}</td>
+    </tr></tfoot>
+  </table></div>`;
+  openModal('modal-historial-mensual');
 }
 
 // ── CREDITOS (ADMIN) ──────────────────────────────────────────────
@@ -2028,6 +2146,7 @@ function renderCreditos() {
       <div class="stitle">Todos los créditos</div>
       <div style="display:flex;gap:8px">
         <button class="btn btn-o" id="btn-sync-cal" onclick="sincronizarCalendarioGID(this)" title="Sincroniza vencimientos con Google Calendar">📅 Calendario</button>
+        <button class="btn btn-o" style="color:var(--amber);border-color:var(--amber)" onclick="abrirFusionarCreditos()" title="Une dos créditos del mismo cliente en uno solo">🔗 Fusionar</button>
         <button class="btn btn-g" onclick="openModal('modal-credito')">+ Nuevo crédito</button>
       </div>
     </div>
@@ -5595,6 +5714,7 @@ async function confirmarPagoManual() {
   if (!monto) { alert('Ingresa el monto recibido.'); return; }
   const capitalAntes = cr.capital;
   const esAnticipado = document.getElementById('pm-anticipado')?.checked || false;
+  const esSoloCapPM = document.getElementById('pm-solocap')?.checked || false;
   const metodoVal = document.getElementById('pm-metodo').value;
   const notasVal = document.getElementById('pm-notas').value;
 
@@ -5698,6 +5818,192 @@ async function confirmarPagoManual() {
 // AMPLIACIÓN DE CRÉDITO — suma capital a un crédito existente, deja rastro en la
 // hoja Movimientos y le manda al cliente un correo con sus nuevas condiciones.
 // ══════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════
+// FUSIÓN DE CRÉDITOS — une dos créditos activos del mismo cliente en uno solo.
+// Cierra el secundario como 'acuerdo' (sin correo de cancelación total) y suma
+// su capital al principal, dejando rastro en Movimientos con MontoEntregado=$0.
+// ══════════════════════════════════════════════════════════════════════════
+function abrirFusionarCreditos() {
+  const porCl = {};
+  allCredits().forEach(cr => {
+    if ((cr.estado !== 'vigente' && cr.estado !== 'standby') || !(cr.capital > 0)) return;
+    const key = String(cr.clienteCedula || '').replace(/[^0-9]/g, '') || String(cr.clienteNombre || '').toLowerCase().trim();
+    if (!key) return;
+    if (!porCl[key]) porCl[key] = { key, nombre: cr.clienteNombre, cedula: cr.clienteCedula || '', creditos: [] };
+    porCl[key].creditos.push(cr);
+  });
+  const elegibles = Object.values(porCl).filter(c => c.creditos.length >= 2).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  if (!elegibles.length) {
+    alert('No hay clientes con 2 o más créditos activos para fusionar.');
+    return;
+  }
+  window._fuElegibles = elegibles;
+  const selCl = document.getElementById('fu-cliente');
+  selCl.innerHTML = elegibles.map(c => `<option value="${c.key}">${c.nombre} (${c.creditos.length} créditos)</option>`).join('');
+  document.getElementById('fu-gastos').value = '';
+  document.getElementById('fu-gastos-modo').value = 'cobro';
+  document.getElementById('fu-int-sec').value = 'no_sumar';
+  document.getElementById('fu-nota').value = '';
+  document.getElementById('fu-contrato').checked = false;
+  alCambiarClienteFusion();
+  openModal('modal-fusionar');
+}
+
+function alCambiarClienteFusion() {
+  const key = document.getElementById('fu-cliente')?.value;
+  const cl = (window._fuElegibles || []).find(c => c.key === key);
+  if (!cl) return;
+  const creds = cl.creditos.slice().sort((a, b) => b.capital - a.capital);
+  const opts = creds.map(c => `<option value="${c.id}">${fmt(c.capital)} al ${c.tasa}% · vence ${c.dia}/${c.mes} (${c.id})</option>`).join('');
+  const selP = document.getElementById('fu-principal');
+  const selS = document.getElementById('fu-secundario');
+  selP.innerHTML = opts;
+  selS.innerHTML = opts;
+  if (creds.length >= 2) {
+    selP.value = creds[0].id;
+    selS.value = creds[1].id;
+  }
+  alCambiarPrincipalFusion();
+}
+
+function alCambiarPrincipalFusion() {
+  const cidP = document.getElementById('fu-principal')?.value;
+  const crP = cidP ? buscarCreditoReal(cidP) : null;
+  if (crP) {
+    document.getElementById('fu-tasa').value = crP.tasa;
+    document.getElementById('fu-dia').value = crP.dia || 1;
+    document.getElementById('fu-mes').value = crP.mes || (new Date().getMonth() + 1);
+  }
+  calcularFusion();
+}
+
+function _calcFusion() {
+  const cidP = document.getElementById('fu-principal')?.value;
+  const cidS = document.getElementById('fu-secundario')?.value;
+  if (!cidP || !cidS || cidP === cidS) return null;
+  const crP = buscarCreditoReal(cidP);
+  const crS = buscarCreditoReal(cidS);
+  if (!crP || !crS) return null;
+  const tasa = parseFloat(document.getElementById('fu-tasa')?.value) || crP.tasa;
+  const dia = parseInt(document.getElementById('fu-dia')?.value, 10) || crP.dia || 1;
+  const mes = parseInt(document.getElementById('fu-mes')?.value, 10) || crP.mes || 1;
+  const modoIntSec = document.getElementById('fu-int-sec')?.value || 'no_sumar';
+  const gastos = r2(Math.max(0, parseFloat(document.getElementById('fu-gastos')?.value) || 0));
+  const gastosModo = document.getElementById('fu-gastos-modo')?.value || 'cobro';
+  const intPendSec = interesPendienteCiclo(crS);
+  const capAntesP = r2(crP.capital);
+  const capAntesS = r2(crS.capital);
+  const extraInt = modoIntSec === 'capitalizar' ? intPendSec : 0;
+  const capNuevo = r2(capAntesP + capAntesS + extraInt);
+  const tasaEfN = tasaEf(Object.assign({}, crP, { tasa }));
+  const intNuevo = Math.ceil(capNuevo * tasaEfN / 100);
+  return { crP, crS, tasa, dia, mes, modoIntSec, gastos, gastosModo, intPendSec, capAntesP, capAntesS, extraInt, capNuevo, intNuevo };
+}
+
+function calcularFusion() {
+  const cont = document.getElementById('fu-resumen');
+  if (!cont) return;
+  const cidP = document.getElementById('fu-principal')?.value;
+  const cidS = document.getElementById('fu-secundario')?.value;
+  if (cidP && cidS && cidP === cidS) {
+    cont.innerHTML = '<div style="color:var(--red);font-size:12px;margin-top:8px">⚠ El crédito principal y el secundario deben ser distintos.</div>';
+    return;
+  }
+  const a = _calcFusion();
+  if (!a) { cont.innerHTML = ''; return; }
+  const f = (l, v, c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="color:var(--muted)">${l}</span><span style="${c||''}">${v}</span></div>`;
+  cont.innerHTML = `<div style="background:var(--bg);border-radius:8px;padding:12px;margin-top:8px">
+    ${f('Principal (' + a.crP.id + ')', fmt(a.capAntesP))}
+    ${f('+ Absorbido (' + a.crS.id + ')', fmt(a.capAntesS), 'color:var(--green)')}
+    ${a.extraInt > 0 ? f('+ Interés pendiente del absorbido', fmt(a.extraInt), 'color:var(--amber)') : ''}
+    ${f('Capital unificado nuevo', fmt(a.capNuevo), 'color:var(--green);font-weight:700;font-size:14px')}
+    ${a.gastos > 0 ? f('Comisión por fusión', fmt(a.gastos) + ' (' + textoModoGastos(a.gastosModo) + ')') : ''}
+    ${f('Interés mensual nuevo (' + a.tasa + '%)', fmt(a.intNuevo), 'color:var(--amber);font-weight:600')}
+    ${f('Próximo vencimiento', a.dia + ' de ' + meses[a.mes])}
+    <div style="font-size:10px;color:var(--muted);margin-top:6px">Salida de efectivo de caja: <strong>$ 0.00</strong> (solo reagrupación de saldos).</div>
+  </div>`;
+}
+
+async function confirmarFusion() {
+  const a = _calcFusion();
+  if (!a) { alert('Selecciona dos créditos distintos del mismo cliente.'); return; }
+  const { crP, crS } = a;
+  const enviarContrato = document.getElementById('fu-contrato')?.checked || false;
+  const correoFinal = crP.correo || crS.correo || '';
+  if (enviarContrato && (!correoFinal || !correoFinal.includes('@'))) {
+    alert('Este cliente no tiene correo registrado en sus créditos. Desmarca "Enviar nuevo contrato" o agrégale el correo primero.');
+    return;
+  }
+  const venceTxt = a.dia + ' de ' + meses[a.mes];
+  if (!confirm(`Confirmar FUSIÓN de créditos — ${crP.clienteNombre}\n\nSe mantiene: ${crP.id} (${fmt(a.capAntesP)})\nSe cierra (absorbido): ${crS.id} (${fmt(a.capAntesS)})\nCapital unificado: ${fmt(a.capNuevo)} al ${a.tasa}%\nPróximo pago: ${fmt(a.intNuevo)} el ${venceTxt}\n${a.gastos > 0 ? 'Comisión por fusión: ' + fmt(a.gastos) + ' (' + textoModoGastos(a.gastosModo) + ')\n' : ''}\n¿Continuar?`)) return;
+
+  const btn = document.getElementById('fu-btn'); if (btn) btn.disabled = true;
+  const hoyTxt = new Date().toLocaleDateString('es-VE');
+  const notaUser = (document.getElementById('fu-nota')?.value || '').trim();
+
+  // 1) Cerrar crédito secundario como 'acuerdo' (NO envía correo de "pagado total")
+  crS.estado = 'cancelado';
+  crS.fechaCierre = hoyTxt;
+  crS.motivoCierre = 'acuerdo';
+  crS.notaCierre = `Fusionado con el crédito ${crP.id} (${hoyTxt})` + (notaUser ? ` · ${notaUser}` : '');
+
+  // 2) Actualizar crédito principal
+  crP.capital = a.capNuevo;
+  crP.tasa = a.tasa;
+  crP.dia = a.dia;
+  crP.mes = a.mes;
+  if (crP.estado === 'standby') crP.estado = 'vigente';
+  crP.interesCicloActual = a.intNuevo;
+  crP.interesCubiertoCiclo = 0;
+  if (a.gastos > 0 && a.gastosModo === 'cobro') {
+    crP.gastosAdmin = r2(gastosPend(crP) + a.gastos);
+    crP.gastosCobrados = 0;
+    crP.gastosModo = 'cobro';
+  }
+  const notaFus = `Fusión con ${crS.id} (+${fmt(a.capAntesS)}, ${hoyTxt})` + (a.gastos > 0 ? ` · comisión ${fmt(a.gastos)}` : '') + (notaUser ? ` · ${notaUser}` : '');
+  crP.nota = crP.nota ? (crP.nota + ' · ' + notaFus) : notaFus;
+  localStorage.setItem('gid-cartera', JSON.stringify(CARTERA));
+
+  await coEjecutar({
+    titulo: 'Fusionando créditos de ' + crP.clienteNombre,
+    pasos: [
+      'Guardando el ciclo de interés del crédito unificado…',
+      'Sincronizando ambos créditos en Sheets (cierre + capital nuevo)…',
+      'Registrando la fusión en la hoja Movimientos ($0 salida de caja)…'
+    ],
+    fns: [
+      () => persistirCicloInteresConfirmado(crP),
+      () => sincronizarCarteraConfirmado(crP.id, { capital: a.capNuevo, mes: crP.mes, estado: crP.estado }, [crP.id, crS.id]),
+      () => registrarMovimientoConfirmado({
+        creditoId: crP.id, cliente: crP.clienteNombre, cedula: crP.clienteCedula || '',
+        tipoMov: 'fusion', capitalAntes: a.capAntesP, monto: r2(a.capNuevo - a.capAntesP),
+        capitalDespues: a.capNuevo, gastosAdmin: a.gastos, gastosModo: a.gastosModo,
+        montoEntregado: 0, tasa: a.tasa, interes: a.intNuevo, vence: venceTxt,
+        motivo: `Fusión del crédito ${crS.id} (${fmt(a.capAntesS)}) sin salida de efectivo` + (notaUser ? ' · ' + notaUser : ''),
+        correo: correoFinal, enviarCorreo: false
+      })
+    ],
+    msgExito: `Fusión confirmada en Sheets: ${fmt(a.capNuevo)} en ${crP.id} y ${crS.id} cerrado.`,
+    msgError: 'No se pudo confirmar la fusión en Sheets. No la repitas — usa Reintentar.',
+    onExito: async () => {
+      if (btn) btn.disabled = false;
+      closeModal('modal-fusionar');
+      renderCreditos();
+      if (enviarContrato) {
+        await enviarContratoFirma({
+          creditoId: crP.id, nombre: crP.clienteNombre, cedula: crP.clienteCedula || '',
+          correo: correoFinal, capital: a.capNuevo, tasa: crP.tasa, dia: crP.dia,
+          forma: crP.formaEntrega || 'efectivo_usd',
+          colaborador: crP.colaborador || (crP.asignado ? 'victor' : '')
+        });
+      } else {
+        alert(`✓ Créditos fusionados.\nCrédito activo: ${crP.id} (${fmt(a.capNuevo)} al ${crP.tasa}%)\nCrédito cerrado: ${crS.id}\nPróximo pago: ${fmt(a.intNuevo)} el ${venceTxt}`);
+      }
+    }
+  });
+  if (btn) btn.disabled = false;
+}
+
 let _ampCid = null;
 function abrirAmpliarCredito(cid) {
   const cr = buscarCreditoReal(cid);
@@ -7055,6 +7361,104 @@ async function guardarCliente() {
     </div>
   </div>
 </div>
+<!-- MODAL HISTORIAL MENSUAL -->
+<div class="modal-overlay" id="modal-historial-mensual">
+  <div class="modal" style="width:860px;max-width:96vw">
+    <div class="modal-title">
+      <span>📊 Resumen mensual acumulado (mes natural)</span>
+      <button class="modal-close" onclick="closeModal('modal-historial-mensual')">✕</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px">
+      Ingresos reales por mes calendario (interés + mora de pagos aprobados), meta esperada, comisiones individuales por asesor y ganancia neta GID.
+    </div>
+    <div id="hm-tabla"></div>
+    <div class="factions">
+      <button class="btn btn-g" onclick="closeModal('modal-historial-mensual')">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL FUSIONAR CREDITOS -->
+<div class="modal-overlay" id="modal-fusionar">
+  <div class="modal">
+    <div class="modal-title">
+      <span>🔗 Fusionar créditos</span>
+      <button class="modal-close" onclick="closeModal('modal-fusionar')">✕</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px">
+      Une dos créditos del mismo cliente en uno solo. El crédito secundario se cierra como <strong>acuerdo</strong> (sin correo de cancelación total) y su capital pasa al principal con <strong>$0 de salida de efectivo</strong> en Movimientos.
+    </div>
+    <div class="fgroup">
+      <label class="flabel">Cliente (con 2 o más créditos activos)</label>
+      <select id="fu-cliente" class="finput" onchange="alCambiarClienteFusion()"></select>
+    </div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel" style="color:var(--green)">Crédito PRINCIPAL (queda vivo)</label>
+        <select id="fu-principal" class="finput" onchange="alCambiarPrincipalFusion()"></select>
+      </div>
+      <div class="fgroup">
+        <label class="flabel" style="color:var(--red)">Crédito SECUNDARIO (se absorbe y cierra)</label>
+        <select id="fu-secundario" class="finput" onchange="calcularFusion()"></select>
+      </div>
+    </div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">Tasa mensual final (%)</label>
+        <input id="fu-tasa" class="finput" type="number" step="0.1" oninput="calcularFusion()">
+      </div>
+      <div class="fgroup">
+        <label class="flabel">Día de pago final</label>
+        <input id="fu-dia" class="finput" type="number" min="1" max="31" oninput="calcularFusion()">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">Mes próximo vencimiento</label>
+        <select id="fu-mes" class="finput" onchange="calcularFusion()">
+          <option value="1">Enero</option><option value="2">Febrero</option><option value="3">Marzo</option>
+          <option value="4">Abril</option><option value="5">Mayo</option><option value="6">Junio</option>
+          <option value="7">Julio</option><option value="8">Agosto</option><option value="9">Septiembre</option>
+          <option value="10">Octubre</option><option value="11">Noviembre</option><option value="12">Diciembre</option>
+        </select>
+      </div>
+      <div class="fgroup">
+        <label class="flabel">Interés pendiente del secundario</label>
+        <select id="fu-int-sec" class="finput" onchange="calcularFusion()">
+          <option value="no_sumar">Ya lo pagó / se cobra aparte</option>
+          <option value="capitalizar">Sumarlo al capital unificado</option>
+        </select>
+      </div>
+    </div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flabel">🧾 Comisión / Gastos por fusión (USD)</label>
+        <input id="fu-gastos" class="finput" type="number" step="0.01" min="0" placeholder="0" oninput="calcularFusion()">
+      </div>
+      <div class="fgroup">
+        <label class="flabel">¿Cómo se cobran?</label>
+        <select id="fu-gastos-modo" class="finput" onchange="calcularFusion()">
+          <option value="cobro">En el próximo pago (antes del interés)</option>
+          <option value="aparte">El cliente los paga aparte hoy</option>
+        </select>
+      </div>
+    </div>
+    <div class="fgroup">
+      <label class="flabel">Nota / motivo (opcional)</label>
+      <input id="fu-nota" class="finput" type="text" placeholder="Ej: Unificación solicitada por el cliente">
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin:8px 0">
+      <input type="checkbox" id="fu-contrato">
+      <label for="fu-contrato" style="font-size:12px;color:var(--text2)">Enviar nuevo contrato para firma virtual por el capital unificado</label>
+    </div>
+    <div id="fu-resumen"></div>
+    <div class="factions">
+      <button class="btn btn-o" onclick="closeModal('modal-fusionar')">Cancelar</button>
+      <button class="btn btn-g" id="fu-btn" onclick="confirmarFusion()">🔗 Confirmar fusión</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL AMPLIAR CREDITO -->
 <div class="modal-overlay" id="modal-ampliar">
   <div class="modal">
