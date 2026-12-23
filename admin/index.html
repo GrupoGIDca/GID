@@ -572,7 +572,7 @@ select.finput option, .linput option, select option{
 // Actualiza este valor (fecha + hora) cada vez que subas cambios a GitHub,
 // así puedes confirmar en el navegador (login o pie del menú) que ya cargó
 // la versión nueva y no una copia en caché.
-const APP_VERSION = 'v9.3 · 2026-12-17 · Fix botón Confirmar pago manual (esSoloCapPM)';
+const APP_VERSION = 'v9.4 · 2026-12-23 · Expediente completo por crédito (línea de tiempo, ganancias reales) + Pagado';
 // ── SISTEMA DE REFERIDOS ──────────────────────────────────────────
 // Regla GID C.A.: > $1,000 -> 5% del interés cobrado; <= $1,000 -> 3%.
 function comisionReferidoPorCapital(capital) {
@@ -1581,7 +1581,21 @@ function renderContratosFirma() {
 
 // ── CARTERA POR CLIENTE (consolidado, sin duplicados) ─────────────
 // Suma interés + mora cobrados de los pagos que pertenecen a un crédito.
-function _rendimientoDePagos(ids, cedula, pagos) {
+function _interesEstimadoPago(p, crOpt) {
+  if (p[14] !== undefined && p[14] !== '' && !isNaN(parseFloat(p[14]))) return parseFloat(p[14]) || 0;
+  const monto = montoUSDDeTexto(p[4]);
+  const tipo = String(p[5] || '').toLowerCase();
+  if (tipo.includes('solo_capital')) return 0;
+  if (tipo.includes('interes') && !tipo.includes('capital')) return monto;
+  // Pago antiguo de capital_interes sin snapshot: si cubrió capitalInicial + interés, la diferencia es el interés
+  if (crOpt) {
+    const capIni = Number(crOpt.capitalInicial || crOpt.capital) || 0;
+    if (capIni > 0 && monto > capIni) return r2(monto - capIni);
+  }
+  return 0;
+}
+
+function _rendimientoDePagos(ids, cedula, pagos, crOpt) {
   const cedNorm = String(cedula||'').replace(/[^0-9]/g,'');
   let interes=0, mora=0, abonado=0;
   pagos.forEach(p => {
@@ -1591,11 +1605,11 @@ function _rendimientoDePagos(ids, cedula, pagos) {
     if (cidPago) pertenece = ids.has(cidPago);
     else if (cedNorm) pertenece = String(p[2]||'').replace(/[^0-9]/g,'') === cedNorm; // huérfano por cédula
     if (!pertenece) return;
-    if (p[14] !== undefined && p[14] !== '') interes += parseFloat(p[14])||0;
+    interes += _interesEstimadoPago(p, crOpt);
     if (p[15] !== undefined && p[15] !== '') mora += parseFloat(p[15])||0;
     abonado += montoUSDDeTexto(p[4]);
   });
-  return { interes, mora, abonado };
+  return { interes: r2(interes), mora: r2(mora), abonado: r2(abonado) };
 }
 
 // Agrupa TODOS los créditos por cédula (o nombre) — la misma persona, una vez.
@@ -1667,11 +1681,12 @@ async function verFichaCliente(key) {
   const cl = _carteraPorCliente(pagos).find(c => c.key === key);
   if (!cl) { renderPorCliente(); return; }
   const filas = cl.creditos.map(cr => {
-    const r = _rendimientoDePagos(new Set([cr.id]), cl.creditos.length===1?cl.cedula:null, pagos);
+    const r = _rendimientoDePagos(new Set([cr.id]), cl.creditos.length===1?cl.cedula:null, pagos, cr);
     const comV = cr.asignado ? r.interes*((cr.comision||0)/100) : 0;
     const neto = r.interes + r.mora - comV;
-    return `<tr>
-      <td>${badge(cr.estado, cr)}</td>
+    const fDes = cr.fechaDesembolso ? String(cr.fechaDesembolso).split('T')[0] : (cr.fechaCreacion || '—');
+    return `<tr style="cursor:pointer" onclick="verHistorialPagos('${cr.id}')" title="Clic para ver el expediente completo de este crédito">
+      <td>${badge(cr.estado, cr)}<div style="font-size:10px;color:var(--muted);margin-top:2px">${fDes}</div></td>
       <td style="text-align:right">${fmt(cr.capitalInicial||cr.capital)}</td>
       <td style="text-align:right">${fmt(cr.capital)}</td>
       <td style="text-align:center">${cr.tasa}%</td>
@@ -1679,7 +1694,7 @@ async function verFichaCliente(key) {
       <td style="text-align:right;color:${r.mora>0?'var(--amber)':'var(--muted)'}">${fmt(r.mora)}</td>
       <td style="text-align:right">${cr.asignado?'-'+fmt(comV):'—'}</td>
       <td style="text-align:right;color:var(--green);font-weight:600">${fmt(neto)}</td>
-      <td style="text-align:right"><button class="btn btn-o" style="font-size:10px;padding:4px 8px" onclick="verHistorialPagos('${cr.id}')">🧾</button></td>
+      <td style="text-align:right"><button class="btn btn-o" style="font-size:10px;padding:4px 8px" onclick="event.stopPropagation();verHistorialPagos('${cr.id}')">📋 Expediente</button></td>
     </tr>`;
   }).join('');
   setContent(`
@@ -1720,7 +1735,15 @@ function badge(e, cr) {
   if(e==='vigente')  return '<span class="badge bg">Vigente</span>';
   if(e==='standby')  return '<span class="badge ba">Stand by</span>';
   if(e==='vencido')  return '<span class="badge br">Vencido</span>';
-  if(e==='cancelado') return '<span class="badge" style="background:var(--bg3);color:var(--muted)">Cancelado</span>';
+  if(e==='cancelado' || e==='cerrado') {
+    const mot = String((cr && cr.motivoCierre) || '').toLowerCase();
+    if (mot === 'pago_total' || mot.includes('pago total') || mot.includes('pagado')) {
+      return '<span class="badge bg" style="background:rgba(47,230,166,.12);color:var(--green)">✓ Pagado</span>';
+    }
+    const motMap = { acuerdo:'Acuerdo / Fusión', garantia:'Garantía', condonacion:'Condonado', otro:'Otro' };
+    const etiq = motMap[mot] || (mot ? mot : '');
+    return `<span class="badge" style="background:var(--bg3);color:var(--muted)">Cerrado${etiq ? ' · ' + etiq : ''}</span>`;
+  }
   return e;
 }
 function allCredits() {
@@ -6362,11 +6385,18 @@ async function guardarEdicionCredito() {
   const fns = capitalCambio
     ? [() => persistirCicloInteresConfirmado(buscarCreditoReal(_editCid)), () => sincronizarCarteraConfirmado(_editCid, estado === 'pendiente_firma' ? { capital } : { capital, mes, estado }), async () => {}]
     : [() => sincronizarCarteraConfirmado(_editCid, estado === 'pendiente_firma' ? { capital } : { capital, mes, estado }), async () => {}];
+  const tasaAntesEd = Number(cr.tasa) || 0;
   if (r2(capital) !== capitalAntesEd) {
     pasos.push('Registrando el cambio de capital en Movimientos…');
     fns.push(() => registrarMovimientoConfirmado({ creditoId: _editCid, cliente: cr.clienteNombre, cedula: cr.clienteCedula || '',
-      tipo: 'ajuste', capitalAntes: capitalAntesEd, monto: r2(capital - capitalAntesEd), capitalDespues: r2(capital),
+      tipoMov: 'ajuste', capitalAntes: capitalAntesEd, monto: r2(capital - capitalAntesEd), capitalDespues: r2(capital),
       gastosAdmin: 0, montoEntregado: '', tasa, motivo: motivoCap }));
+  } else if (tasa !== tasaAntesEd) {
+    const dirTasa = tasa < tasaAntesEd ? 'Reducción de tasa' : 'Ajuste de tasa';
+    pasos.push('Registrando el cambio de tasa en Movimientos…');
+    fns.push(() => registrarMovimientoConfirmado({ creditoId: _editCid, cliente: cr.clienteNombre, cedula: cr.clienteCedula || '',
+      tipoMov: 'cambio_tasa', capitalAntes: capitalAntesEd, monto: 0, capitalDespues: r2(capital),
+      gastosAdmin: 0, montoEntregado: 0, tasa, motivo: `${dirTasa}: ${tasaAntesEd}% → ${tasa}%` + (motivoCap ? ' · ' + motivoCap : '') }));
   }
 
   await coEjecutar({
@@ -6562,146 +6592,261 @@ async function generarContratoGID(cid, btn) {
 }
 
 // ── HISTORIAL DE PAGOS POR CRÉDITO ─────────────────────────────────
+let _cacheMovimientos = [];
+let _cacheContratos = [];
+
 async function verHistorialPagos(cid) {
   const cr = allCredits().find(c => c.id === cid);
   if (!cr) return;
 
-  document.getElementById('hp-titulo').textContent = cr.clienteNombre;
-  document.getElementById('hp-resumen').innerHTML = 'Cargando...';
+  document.getElementById('hp-titulo').textContent = `${cr.clienteNombre} (${cr.id})`;
+  document.getElementById('hp-resumen').innerHTML = 'Cargando expediente completo (pagos, solicitudes, movimientos, contrato)…';
   document.getElementById('hp-lista').innerHTML = '';
   openModal('modal-historial-pagos');
 
-  let pagos = _historialPagos;
-  if (!pagos || !pagos.length) {
-    try {
-      const resp = await fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Pagos');
-      const data = await resp.json();
-      pagos = data.rows || [];
-      _historialPagos = pagos;
-    } catch(e) { pagos = []; }
-  }
+  // Cargar en paralelo las 4 fuentes del expediente
+  const [pagos, sols, movs, conts] = await Promise.all([
+    (_historialPagos && _historialPagos.length)
+      ? Promise.resolve(_historialPagos)
+      : fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Pagos').then(r=>r.json()).then(d=>{_historialPagos=d.rows||[];return _historialPagos;}).catch(()=>[]),
+    (_historialSolicitudes && _historialSolicitudes.length)
+      ? Promise.resolve(_historialSolicitudes)
+      : fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Solicitudes').then(r=>r.json()).then(d=>{_historialSolicitudes=d.rows||[];return _historialSolicitudes;}).catch(()=>[]),
+    (_cacheMovimientos && _cacheMovimientos.length)
+      ? Promise.resolve(_cacheMovimientos)
+      : fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Movimientos').then(r=>r.json()).then(d=>{_cacheMovimientos=d.rows||[];return _cacheMovimientos;}).catch(()=>[]),
+    (_cacheContratos && _cacheContratos.length)
+      ? Promise.resolve(_cacheContratos)
+      : fetch(SCRIPT_URL+'?token='+GID_TOKEN+'&sheet=Contratos').then(r=>r.json()).then(d=>{_cacheContratos=d.rows||[];return _cacheContratos;}).catch(()=>[])
+  ]);
 
-  // Pagos vinculados directamente a este crédito por ID (columna 13 = ID_Credito)
-  const propios = pagos.filter(p => String(p[12]||'') === cid);
-
-  // Pagos "huérfanos": sin ID_Credito (de antes de que existiera esa columna),
-  // que coinciden con la cédula/nombre del cliente de este crédito.
   const cedulaCliente = String(cr.clienteCedula||'').replace(/[^0-9]/g,'');
   const nombreCliente = String(cr.clienteNombre||'').toLowerCase().trim();
+  const primerNom = nombreCliente.split(' ')[0];
+
+  function parseFechaGID(s) {
+    if (!s) return null;
+    if (s instanceof Date) return s;
+    const str = String(s).replace(/^'/, '').trim();
+    const p1 = str.split(' ')[0];
+    if (p1.indexOf('/') > -1) {
+      const p = p1.split('/');
+      if (p.length === 3) return new Date(p[2], p[1]-1, p[0]);
+    }
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const fmtF = d => d ? d.toLocaleDateString('es-VE', { day:'2-digit', month:'2-digit', year:'numeric' }) : '—';
+
+  // Pagos vinculados a este crédito
+  const propios = pagos.filter(p => String(p[12]||'').trim() === cid);
+  // Pagos huérfanos del mismo cliente (sin CreditoId)
   const huerfanos = pagos.filter(p => {
-    if (String(p[12]||'').trim() !== '') return false; // ya vinculado a algún crédito
+    if (String(p[12]||'').trim() !== '') return false;
     const cedP = String(p[2]||'').replace(/[^0-9]/g,'');
     const nomP = String(p[1]||'').toLowerCase().trim();
-    return (cedulaCliente && cedP === cedulaCliente) || (nomP && nomP === nombreCliente);
+    return (cedulaCliente && cedP === cedulaCliente) || (primerNom && primerNom.length > 2 && nomP.includes(primerNom));
   });
 
-  // ¿Este cliente tiene más de un crédito? Si es así, los huérfanos no se pueden
-  // atribuir con certeza a ESTE crédito en particular — se muestran igual pero avisando.
   const clienteObj = CARTERA.find(c => (c.cedula && c.cedula === cr.clienteCedula) || c.nombre === cr.clienteNombre);
   const tieneVariosCreditos = clienteObj && clienteObj.creditos.length > 1;
 
-  // Solo pagos aprobados cuentan para el total abonado y el estado de cuenta
+  // Rendimiento real (usando _interesEstimadoPago para pagos antiguos sin snapshot)
   const aprobados = propios.filter(p => String(p[11]||'').toUpperCase().includes('APROB'));
-  let totalAbonado = 0, interesCobrado = 0, moraCobrada = 0, sinSnapshot = 0;
+  let totalAbonado = 0, interesCobrado = 0, moraCobrada = 0;
   aprobados.forEach(p => {
     totalAbonado += montoUSDDeTexto(p[4]);
-    const iOk = p[14] !== undefined && p[14] !== '';
-    if (iOk) interesCobrado += parseFloat(p[14])||0; else sinSnapshot++;
-    if (p[15] !== undefined && p[15] !== '') moraCobrada += parseFloat(p[15])||0;
+    interesCobrado += _interesEstimadoPago(p, cr);
+    if (p[15] !== undefined && p[15] !== '') moraCobrada += parseFloat(p[15]) || 0;
   });
 
-  // Métricas de rendimiento del crédito
   const capIni = cr.capitalInicial || cr.capital;
-  const rendBruto = interesCobrado + moraCobrada;
+  const rendBruto = r2(interesCobrado + moraCobrada);
   const roi = capIni > 0 ? (rendBruto / capIni * 100) : 0;
-  const comVictor = cr.asignado ? interesCobrado * ((cr.comision||0)/100) : 0;
-  const rendNeto = rendBruto - comVictor;
+  const comVictor = cr.asignado ? r2(interesCobrado * ((cr.comision||0)/100)) : 0;
+  const rendNeto = r2(rendBruto - comVictor);
   const rendNetoPct = capIni > 0 ? (rendNeto / capIni * 100) : 0;
 
-  // Meses activo (desde el desembolso/creación)
-  function parseFechaGID(s){ s=String(s||'').split(' ')[0]; if(s.indexOf('/')>-1){const p=s.split('/');return p.length===3?new Date(p[2],p[1]-1,p[0]):null;} const d=new Date(s); return isNaN(d)?null:d; }
   const fIni = parseFechaGID(cr.fechaDesembolso) || parseFechaGID(cr.fechaCreacion);
+  const fFin = (cr.estado === 'cancelado' || cr.estado === 'cerrado') ? parseFechaGID(cr.fechaCierre) : null;
   let mesesActivo = '—';
-  if (fIni) { const dias = Math.max(0,(new Date()-fIni)/86400000); mesesActivo = (dias/30.44).toFixed(1); }
+  if (fIni) {
+    const hasta = fFin || new Date();
+    const dias = Math.max(0, (hasta - fIni) / 86400000);
+    mesesActivo = (dias / 30.44).toFixed(1);
+  }
 
   const box = (lbl,val,color)=>`<div style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px"><div style="font-size:9.5px;letter-spacing:.5px;color:var(--muted);text-transform:uppercase;margin-bottom:4px">${lbl}</div><div style="font-size:15px;font-weight:600;${color?'color:'+color:''}">${val}</div></div>`;
 
   document.getElementById('hp-resumen').innerHTML = `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+      <div>${badge(cr.estado, cr)} <span style="font-size:11px;color:var(--muted);margin-left:6px">Desembolso: <strong>${fmtF(fIni)}</strong>${fFin ? ' · Cierre: <strong>'+fmtF(fFin)+'</strong>' : ''}</span></div>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-g" onclick="estadoCuentaWhatsApp()" style="font-size:11px;padding:5px 10px">📱 WhatsApp</button>
+        <button class="btn btn-o" onclick="generarEstadoCuenta()" style="font-size:11px;padding:5px 10px">🖨 Imprimir / PDF</button>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px">
       ${box('Capital inicial', fmt(capIni))}
       ${box('Capital actual', fmt(cr.capital))}
-      ${box('Tasa mensual', cr.tasa+'%')}
-      ${box('Meses activo', mesesActivo)}
+      ${box('Tasa actual', cr.tasa+'%')}
+      ${box('Duración (meses)', mesesActivo)}
     </div>
-    <div style="border-top:1px solid var(--border);margin:12px 0;padding-top:10px;font-size:10px;letter-spacing:.5px;color:var(--muted);text-transform:uppercase">Rendimiento del crédito</div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px">
+    <div style="border-top:1px solid var(--border);margin:12px 0;padding-top:10px;font-size:10px;letter-spacing:.5px;color:var(--muted);text-transform:uppercase">Ganancia real de este crédito</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px">
       ${box('Interés cobrado', fmt(interesCobrado), 'var(--green)')}
       ${box('Mora cobrada', fmt(moraCobrada), moraCobrada>0?'var(--amber)':'')}
-      ${box('Rend. bruto', fmt(rendBruto)+' <span style="font-size:11px;color:var(--muted)">('+roi.toFixed(1)+'%)</span>', 'var(--green)')}
-      ${cr.asignado ? box('Comisión '+(nombreColab(cr.colaborador)||'colaborador')+' ('+(cr.comision||0)+'%)', '-'+fmt(comVictor), 'var(--blue)') : ''}
-      ${box('Rendimiento NETO', fmt(rendNeto)+' <span style="font-size:11px;color:var(--muted)">('+rendNetoPct.toFixed(1)+'%)</span>', 'var(--green)')}
+      ${box('Ganancia bruta', fmt(rendBruto)+' <span style="font-size:11px;color:var(--muted)">('+roi.toFixed(1)+'%)</span>', 'var(--green)')}
+      ${cr.asignado ? box('Comisión '+(nombreColab(cr.colaborador)||'asesor')+' ('+(cr.comision||0)+'%)', '-'+fmt(comVictor), 'var(--blue)') : ''}
+      ${box('Ganancia NETA GID', fmt(rendNeto)+' <span style="font-size:11px;color:var(--muted)">('+rendNetoPct.toFixed(1)+'%)</span>', 'var(--green)')}
     </div>
-    <div style="display:flex;justify-content:space-between;margin-top:10px;font-size:11px"><span style="color:var(--muted)">Total abonado histórico · ${aprobados.length} pago(s)</span><span style="font-weight:600">${fmt(totalAbonado)}</span></div>
-    ${sinSnapshot ? `<div style="margin-top:6px;font-size:10.5px;color:var(--amber)">⚠ ${sinSnapshot} pago(s) sin detalle de interés/capital guardado (de antes) — el rendimiento mostrado puede quedar por debajo del real.</div>` : ''}
-    ${huerfanos.length ? `<div style="margin-top:4px;font-size:10.5px;color:var(--amber)">${huerfanos.length} pago(s) antiguos sin vincular del mismo cliente (abajo).</div>` : ''}`;
+    <div style="display:flex;justify-content:space-between;margin-top:10px;font-size:11px"><span style="color:var(--muted)">Total abonado histórico · ${aprobados.length} pago(s) aprobado(s)</span><span style="font-weight:600">${fmt(totalAbonado)}</span></div>
+  `;
 
-  if (propios.length === 0 && huerfanos.length === 0) {
-    document.getElementById('hp-lista').innerHTML = '<div style="text-align:center;color:var(--muted);padding:20px;font-size:13px">Aún no hay pagos registrados para este cliente.</div>';
-    return;
+  // ── CONSTRUIR LÍNEA DE TIEMPO CRONOLÓGICA DEL CRÉDITO ──
+  const eventos = [];
+
+  // 1) Solicitud cercana a la fecha de creación/desembolso (±12 días)
+  if (fIni && sols.length) {
+    const solMatch = sols.find(s => {
+      const cedS = String(s[2]||'').replace(/[^0-9]/g,'');
+      const nomS = String(s[1]||'').toLowerCase();
+      const mismoCl = (cedulaCliente && cedS === cedulaCliente) || (primerNom && primerNom.length > 2 && nomS.includes(primerNom));
+      if (!mismoCl) return false;
+      const fs = parseFechaGID(s[0]);
+      if (!fs) return false;
+      const diff = (fIni - fs) / 86400000;
+      return diff >= -3 && diff <= 15;
+    });
+    if (solMatch) {
+      const fs = parseFechaGID(solMatch[0]);
+      eventos.push({
+        ts: fs ? fs.getTime() - 2000 : 0,
+        fechaTxt: fmtF(fs),
+        icono: '📋', color: 'var(--blue)',
+        titulo: `Solicitud de crédito (${solMatch[6] || '—'})`,
+        detalle: `Garantía: ${solMatch[8] || '—'} · Método: ${solMatch[7] || '—'}` + (solMatch[9] ? ` · Nota: ${solMatch[9]}` : '')
+      });
+    }
   }
 
-  // Estado de cuenta: fila por movimiento, ordenado cronológicamente (más antiguo primero)
-  function estadoBadge(estado) {
-    if (estado.includes('APROB')) return '<span class="badge bg" style="font-size:10px">APROBADO</span>';
-    if (estado.includes('RECHA')) return '<span class="badge br" style="font-size:10px">RECHAZADO</span>';
-    if (estado.includes('PENDIENTE') && estado.includes('DUPLIC')) return '<span class="badge ba" style="font-size:10px">PENDIENTE · posible duplicado</span>';
-    if (estado.includes('DUPLIC')) return '<span class="badge" style="font-size:10px;background:var(--bg3);color:var(--muted)">DUPLICADO (ya aplicado)</span>';
-    return '<span class="badge ba" style="font-size:10px">PENDIENTE</span>';
+  // 2) Desembolso / Inicio
+  if (fIni) {
+    eventos.push({
+      ts: fIni.getTime() - 1000,
+      fechaTxt: fmtF(fIni),
+      icono: '💵', color: 'var(--green)',
+      titulo: `Desembolso / Inicio del crédito — ${fmt(capIni)}`,
+      detalle: `Tasa: ${cr.tasa}% mensual · Día de pago: ${cr.dia || '—'}` + (cr.asignado ? ` · Asesor: ${nombreColab(cr.colaborador||'victor')} (${cr.comision}%)` : '')
+    });
   }
 
-  function filaTabla(p, huerfano) {
-    const estado = String(p[11]||'').toUpperCase();
-    const capAntes = p[13] !== undefined && p[13] !== '' ? '$ ' + parseFloat(p[13]).toFixed(2) : '—';
-    const interesCob = p[14] !== undefined && p[14] !== '' ? '$ ' + parseFloat(p[14]).toFixed(2) : '—';
-    const moraCob = p[15] !== undefined && p[15] !== '' && parseFloat(p[15]) > 0 ? '$ ' + parseFloat(p[15]).toFixed(2) : '—';
-    const capDespues = p[16] !== undefined && p[16] !== '' ? '$ ' + parseFloat(p[16]).toFixed(2) : '—';
-    const idxReal = _historialPagos.indexOf(p);
-    const vinc = huerfano ? ` <button onclick="vincularPagoACredito(${idxReal},'${cid}','${String(p[11]||'').replace(/'/g,'')}')" style="font-size:9px;padding:2px 6px;background:transparent;border:1px solid var(--amber);color:var(--amber);border-radius:5px;cursor:pointer">vincular</button>` : '';
-    return `<tr>
-      <td style="white-space:nowrap">${p[0]}${huerfano?' <span style="font-size:9px;color:var(--amber)">·sin vincular</span>'+vinc:''}</td>
-      <td>${p[6]||'—'}</td>
-      <td style="text-align:right">${p[4]||'—'}</td>
-      <td style="text-align:right;color:var(--muted)">${capAntes}</td>
-      <td style="text-align:right;color:var(--muted)">${interesCob}</td>
-      <td style="text-align:right;color:var(--muted)">${moraCob}</td>
-      <td style="text-align:right;font-weight:600">${capDespues}</td>
-      <td>${estadoBadge(estado)}</td>
-    </tr>`;
-  }
-
-  const todasLasFilas = propios.map(p => ({p, huerfano:false})).concat(huerfanos.map(p => ({p, huerfano:true})));
-  // Orden cronológico ascendente (más antiguo primero) — un estado de cuenta se lee de arriba hacia abajo
-  todasLasFilas.sort((a, b) => {
-    const fa = leerFechaGID(a.p[0]), fb = leerFechaGID(b.p[0]);
-    if (!fa || !fb) return 0;
-    return (new Date(fa.ano, fa.mes-1, fa.dia)) - (new Date(fb.ano, fb.mes-1, fb.dia));
+  // 3) Contrato firmado
+  conts.filter(ct => String(ct[0]||'').trim() === cid).forEach(ct => {
+    const fc = parseFechaGID(ct[12] || ct[10]);
+    const firmado = String(ct[11]||'').toLowerCase() === 'firmado';
+    eventos.push({
+      ts: fc ? fc.getTime() : 0,
+      fechaTxt: fmtF(fc),
+      icono: '✍', color: firmado ? 'var(--green)' : 'var(--amber)',
+      titulo: firmado ? `Contrato firmado por ${fmt(parseFloat(ct[5])||capIni)}` : `Contrato enviado (pendiente de firma)`,
+      detalle: `Tasa ${ct[6]}% · Interés ${fmt(parseFloat(ct[7])||0)} · Forma: ${ct[9]||'—'}` + (ct[14] ? ` · <a href="${ct[14]}" target="_blank" style="color:var(--green)">Ver firma</a>` : '')
+    });
   });
 
-  // Guardar datos para generar el estado de cuenta imprimible
+  // 4) Movimientos / Incidencias (ampliaciones, fusiones, capitalizaciones, reducciones de tasa, ajustes)
+  movs.filter(mv => String(mv[1]||'').trim() === cid).forEach(mv => {
+    const fm = parseFechaGID(mv[0]);
+    const tipoM = String(mv[4]||'ajuste').toLowerCase();
+    const ico = tipoM.includes('tasa') ? '📉' : tipoM.includes('ampliac') ? '📈' : tipoM.includes('fusion') ? '🔗' : tipoM.includes('capitaliz') ? '🔁' : '🛠';
+    const tit = tipoM.includes('tasa') ? `Cambio de tasa → ${mv[10]}%`
+              : tipoM.includes('ampliac') ? `Ampliación de capital (+${fmt(parseFloat(mv[6])||0)})`
+              : tipoM.includes('fusion') ? `Fusión de créditos (nuevo capital ${fmt(parseFloat(mv[7])||0)})`
+              : tipoM.includes('capitaliz') ? `Interés pasado a capital (+${fmt(parseFloat(mv[6])||0)})`
+              : `Ajuste de capital (${fmt(parseFloat(mv[5])||0)} → ${fmt(parseFloat(mv[7])||0)})`;
+    eventos.push({
+      ts: fm ? fm.getTime() : 0,
+      fechaTxt: String(mv[0]||'').split(' ')[0] || fmtF(fm),
+      icono: ico, color: 'var(--amber)',
+      titulo: tit,
+      detalle: `${mv[11] || 'Sin motivo registrado'}`
+    });
+  });
+
+  // 5) Pagos vinculados
+  propios.forEach(p => {
+    const fp = parseFechaGID(p[0]);
+    const est = String(p[11]||'').toUpperCase();
+    const esAp = est.includes('APROB');
+    const esDup = est.includes('DUPLIC') && !est.includes('PENDIENTE');
+    const esRech = est.includes('RECHA');
+    const intP = _interesEstimadoPago(p, cr);
+    const moraP = parseFloat(p[15]) || 0;
+    const capA = (p[13] !== undefined && p[13] !== '') ? parseFloat(p[13]) : null;
+    const capD = (p[16] !== undefined && p[16] !== '') ? parseFloat(p[16]) : null;
+    const aCap = (capA !== null && capD !== null) ? r2(Math.max(0, capA - capD)) : 0;
+    const comps = [p[9], p[10]].filter(u => u && String(u).startsWith('http')).map((u, k) => `<a href="${u}" target="_blank" style="color:var(--blue);margin-left:6px">📎 Comp.${k+1}</a>`).join('');
+    eventos.push({
+      ts: fp ? fp.getTime() : 0,
+      fechaTxt: String(p[0]||'').replace(/^'/,''),
+      icono: esAp ? '💰' : esRech ? '✗' : esDup ? '♻' : '⏳',
+      color: esAp ? 'var(--green)' : esRech ? 'var(--red)' : 'var(--muted)',
+      titulo: `Pago ${p[4]||'—'} (${p[6]||'—'}) · ${esAp?'APROBADO':esRech?'RECHAZADO':esDup?'DUPLICADO':'PENDIENTE'}`,
+      detalle: `Interés: ${fmt(intP)}${moraP>0?' · Mora: '+fmt(moraP):''}${aCap>0?' · A capital: '+fmt(aCap):''}` +
+        (capA !== null && capD !== null ? ` · Saldo: ${fmt(capA)} → <strong>${fmt(capD)}</strong>` : '') +
+        (p[8] && p[8] !== 'Sin comentarios' ? `<div style="color:var(--text2);margin-top:2px">📝 ${p[8]}</div>` : '') + comps
+    });
+  });
+
+  // 6) Cierre / Pago total
+  if (fFin || cr.estado === 'cancelado' || cr.estado === 'cerrado') {
+    const mot = String(cr.motivoCierre||'').toLowerCase();
+    const esPag = mot === 'pago_total' || mot.includes('pago total');
+    eventos.push({
+      ts: fFin ? fFin.getTime() + 5000 : Date.now(),
+      fechaTxt: fmtF(fFin),
+      icono: esPag ? '🏁' : '🔒',
+      color: esPag ? 'var(--green)' : 'var(--muted)',
+      titulo: esPag ? 'Crédito PAGADO en su totalidad' : `Crédito cerrado (${cr.motivoCierre || 'sin motivo'})`,
+      detalle: cr.notaCierre ? cr.notaCierre : (esPag ? 'Saldo en $0.00' : 'Cerrado administrativamente')
+    });
+  }
+
+  eventos.sort((a, b) => a.ts - b.ts);
+
+  // Guardar datos para generar el estado de cuenta imprimible / WhatsApp
+  const todasLasFilas = propios.map(p => ({p, huerfano:false})).concat(huerfanos.map(p => ({p, huerfano:true})));
   _hpEstado = { cr, filas: todasLasFilas, interesCobrado, moraCobrada, totalAbonado, capIni };
 
-  let html = `<div style="text-align:right;margin-bottom:10px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn btn-g" onclick="estadoCuentaWhatsApp()" style="font-size:12px">📱 Enviar por WhatsApp</button><button class="btn btn-o" onclick="generarEstadoCuenta()" style="font-size:12px">🖨 Estado de cuenta (imprimir / PDF)</button></div>
-    <div style="overflow-x:auto"><table style="width:100%;font-size:12px;border-collapse:collapse">
-    <thead><tr style="text-align:left;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:0.5px">
-      <th style="padding:6px 8px 6px 0">Fecha</th><th>Método</th><th style="text-align:right">Monto pagado</th>
-      <th style="text-align:right">Capital antes</th><th style="text-align:right">Interés</th><th style="text-align:right">Mora</th>
-      <th style="text-align:right">Capital después</th><th>Estado</th>
-    </tr></thead>
-    <tbody>${todasLasFilas.map(({p, huerfano}) => filaTabla(p, huerfano)).join('')}</tbody>
-  </table></div>`;
-  if (huerfanos.length) {
-    html += `<div style="margin-top:10px;padding:8px 0;font-size:11px;color:var(--amber);border-top:1px dashed var(--border)">⚠ Las filas marcadas "sin vincular" son pagos antiguos del mismo cliente sin ID de crédito asignado${tieneVariosCreditos ? ' — este cliente tiene varios créditos, así que podrían pertenecer a cualquiera de ellos' : ''}.</div>`;
+  let html = `<div style="font-size:10px;letter-spacing:1.2px;color:var(--muted);text-transform:uppercase;margin-bottom:10px">📜 Línea de tiempo del crédito (${eventos.length} eventos)</div>`;
+  if (!eventos.length) {
+    html += '<div style="text-align:center;color:var(--muted);padding:20px">Sin eventos registrados para este crédito.</div>';
+  } else {
+    html += `<div style="border-left:2px solid var(--border);margin-left:8px;padding-left:14px">` +
+      eventos.map(ev => `
+        <div style="position:relative;margin-bottom:12px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:10px 12px">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
+            <div style="font-size:12.5px;font-weight:600;color:${ev.color}">${ev.icono} ${ev.titulo}</div>
+            <div style="font-size:10.5px;color:var(--muted);white-space:nowrap">${ev.fechaTxt}</div>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:4px;line-height:1.45">${ev.detalle}</div>
+        </div>`).join('') + `</div>`;
   }
+
+  // Mostrar pagos sin vincular del mismo cliente (para poder engancharlos en 1 clic)
+  if (huerfanos.length) {
+    html += `<div style="margin-top:16px;padding-top:12px;border-top:1px dashed var(--border)">
+      <div style="font-size:11px;color:var(--amber);font-weight:600;margin-bottom:8px">⚠ Pagos de este cliente sin vincular a un crédito (${huerfanos.length})${tieneVariosCreditos ? ' — verifica a cuál de sus créditos corresponde antes de vincular' : ''}</div>
+      ${huerfanos.map(p => {
+        const idxReal = _historialPagos.indexOf(p);
+        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;margin-bottom:6px;font-size:11.5px">
+          <span>${p[0]} · <strong>${p[4]}</strong> (${p[6]||'—'}) · ${p[11]}</span>
+          <button class="btn btn-o" style="font-size:10px;padding:3px 8px;color:var(--amber);border-color:var(--amber)" onclick="vincularPagoACredito(${idxReal},'${cid}','${String(p[11]||'').replace(/'/g,'')}')">🔗 Vincular aquí</button>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+
   document.getElementById('hp-lista').innerHTML = html;
 }
 
@@ -7641,14 +7786,14 @@ async function guardarCliente() {
   </div>
 </div>
 
-<!-- MODAL HISTORIAL DE PAGOS -->
+<!-- MODAL HISTORIAL DE PAGOS / EXPEDIENTE DEL CRÉDITO -->
 <div class="modal-overlay" id="modal-historial-pagos">
-  <div class="modal" style="max-width:520px">
-    <div class="mh">
-      <span>Historial de pagos — <span id="hp-titulo" style="color:var(--green)"></span></span>
-      <span class="mx" onclick="closeModal('modal-historial-pagos')">×</span>
+  <div class="modal" style="width:840px;max-width:96vw">
+    <div class="modal-title">
+      <span>📋 Expediente del crédito — <span id="hp-titulo" style="color:var(--green)"></span></span>
+      <button class="modal-close" onclick="closeModal('modal-historial-pagos')">✕</button>
     </div>
-    <div class="mb" style="max-height:60vh;overflow-y:auto">
+    <div style="max-height:74vh;overflow-y:auto;padding-right:4px">
       <div id="hp-resumen" style="background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:14px;font-size:12px"></div>
       <div id="hp-lista"></div>
     </div>
